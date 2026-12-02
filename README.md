@@ -4,7 +4,7 @@
 
 ## 目前狀態
 
-網頁、Word 填圖、預覽、缺照檢查及 Google Apps Script 後端已完成本機測試。正式 Google 服務及 GitHub Pages 尚未部署；跨來源連線與實際手機共用仍須部署後驗收。本機示範資料只留在這個瀏覽器，不會假裝成多人共用。
+GitHub Pages 已發布：[開啟維修照片網站](https://wsf10755005-ux.github.io/vehicle-photo/)，可以先按「體驗示範」。網頁、Word 填圖、預覽、缺照檢查及 Google Apps Script 後端已完成本機測試。Google 共用後端仍須由管理員完成下方的一次性設定，正式跨裝置連線尚待驗收。本機示範資料只留在這個瀏覽器，不會上傳至共用資料庫。
 
 本專案不含公司 Word、照片、真實車籍、金鑰或 Google 帳戶資料。Word 預覽是在記憶體中產生，只有使用者按「下載 Word」才會下載檔案。
 
