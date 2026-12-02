@@ -1,6 +1,7 @@
 維修照片紀錄網頁
 
-目前程式已完成本機測試，還沒發布到 GitHub，也還沒連接你的 Google 帳號。
+網站已發布：https://wsf10755005-ux.github.io/vehicle-photo/
+目前可按「體驗示範」試用，正式共用還需要連接你的 Google 帳號。
 公司 Word 和照片沒有被上傳，沒有產生公司成品 Word。
 
 先試用：
@@ -9,7 +10,7 @@
 若電腦沒有 Node.js 或 Codex，請直接使用之後發布的網站，不用安裝程式。
 
 正式多人共用需要一次設定：
-1. 建立 GitHub Public 儲存庫，提供網址，才能把這份程式發布成網站。
+1. 網頁已發布，手機或電腦直接開啟上面的網址。
 2. 用自己的 Google 帳號建立 Apps Script 專案，貼入 apps-script 裡的 Code.gs。
 3. 執行 setupWorkspace 並授權，取得管理員金鑰。
 4. 部署成網頁應用程式，把 /exec 網址及金鑰填在網頁設定。
