@@ -1,0 +1,10 @@
+{
+  "name": "vehicle-photo-word-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "手機與電腦共用的維修照片歸類、Word照片填入及缺照檢查工具",
+  "scripts": {
+    "start": "node scripts/serve.cjs",
+    "test": "node --test apps-script/backend.test.cjs"
+  }
+}

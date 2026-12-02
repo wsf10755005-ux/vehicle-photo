@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "維修照片紀錄",
+  "short_name": "維修照片",
+  "description": "依車號整批整理維修照片與 Word 文件",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f8f8",
+  "theme_color": "#087c78",
+  "orientation": "any",
+  "icons": [
+    {"src":"./icon-192.png","sizes":"192x192","type":"image/png","purpose":"any maskable"},
+    {"src":"./icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"},
+    {"src":"./icons.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}
+  ]
+}

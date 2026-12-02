@@ -1,0 +1,13 @@
+node_modules/
+.local/
+tmp/
+*.docx
+*.xlsx
+*.jpg
+*.jpeg
+*.webp
+*.heic
+*.zip
+.env*
+*secret*
+*credential*

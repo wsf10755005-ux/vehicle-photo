@@ -1,0 +1,270 @@
+/* Local in-memory Apps Script mocks only. No network, Google account or disk data. */
+'use strict';
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const source = fs.readFileSync(path.join(__dirname, 'Code.gs'), 'utf8');
+
+function mock() {
+  const properties = new Map();
+  const files = new Map();
+  const spreadsheets = new Map();
+  const logs = [];
+  let serial = 0;
+  let locked = false;
+  let onCreate = null;
+  let limit = 15 * 1024 ** 3;
+  const id = () => `mock-${++serial}`;
+  function makeFile(name, bytes = [], folder = false) {
+    const fileId = id();
+    const file = {
+      id: fileId, name, bytes: [...bytes], trashed: false, sharing: 'PRIVATE', editors: [], viewers: [], folder,
+      getId() { return this.id; }, getSize() { return this.bytes.length; },
+      getSharingAccess() { return this.sharing; }, getEditors() { return this.editors; }, getViewers() { return this.viewers; },
+      moveTo(parent) { this.parent = parent.getId(); return this; }, setTrashed(value) { this.trashed = value; return this; },
+      isTrashed() { return this.trashed; },
+      getBlob() { assert.equal(this.trashed, false); return { getBytes: () => [...this.bytes] }; },
+      createFile(blob) {
+        const created = makeFile(blob.name, blob.bytes); created.parent = fileId;
+        if (onCreate) { const hook = onCreate; onCreate = null; hook(created); }
+        return created;
+      }
+    };
+    files.set(fileId, file); return file;
+  }
+  class Sheet {
+    constructor(name) { this.name = name; this.values = []; }
+    getLastRow() { return this.values.length; }
+    getRange(row, col, height, width) {
+      let textFormat = false;
+      const range = {
+        setNumberFormat: format => { textFormat = format === '@'; return range; },
+        setValues: values => {
+          assert.equal(values.length, height);
+          values.forEach((data, r) => {
+            assert.equal(data.length, width);
+            this.values[row + r - 1] ||= [];
+            data.forEach((value, c) => {
+              assert.equal(typeof value === 'string' && value.startsWith('='), false, 'A formula must never reach Sheets');
+              let stored = typeof value === 'string' && /^'[=+@-]/.test(value) ? value.slice(1) : value;
+              if (!textFormat && typeof stored === 'string' && /^\d+$/.test(stored)) stored = Number(stored);
+              this.values[row + r - 1][col + c - 1] = stored;
+            });
+          });
+        },
+        getValues: () => Array.from({ length: height }, (_, r) => Array.from({ length: width }, (_, c) => this.values[row + r - 1]?.[col + c - 1] ?? ''))
+      };
+      return range;
+    }
+    getDataRange() { return this.getRange(1, 1, this.values.length || 1, Math.max(1, ...this.values.map(v => v.length))); }
+    setFrozenRows() {}
+  }
+  const propService = {
+    getProperty: key => properties.get(key) ?? null,
+    setProperty: (key, value) => { properties.set(key, String(value)); return propService; },
+    deleteProperty: key => properties.delete(key), getProperties: () => Object.fromEntries(properties)
+  };
+  const context = vm.createContext({
+    console: { log: value => logs.push(value), error: value => logs.push(value), warn: value => logs.push(value) },
+    PropertiesService: { getScriptProperties: () => propService },
+    DriveApp: {
+      Access: { PRIVATE: 'PRIVATE' },
+      createFolder: name => makeFile(name, [], true), getFolderById: fileId => { assert(files.get(fileId)?.folder); return files.get(fileId); },
+      getFileById: fileId => { assert(files.has(fileId), `missing mock file ${fileId}`); return files.get(fileId); },
+      getStorageLimit: () => limit,
+      getStorageUsed: () => [...files.values()].reduce((sum, file) => sum + file.bytes.length, 0)
+    },
+    SpreadsheetApp: {
+      create: name => {
+        const file = makeFile(name); const sheets = new Map();
+        const db = { getId: () => file.id, getSheetByName: key => sheets.get(key), insertSheet: key => { const sheet = new Sheet(key); sheets.set(key, sheet); return sheet; }, sheets };
+        spreadsheets.set(file.id, db); return db;
+      },
+      openById: fileId => { assert(spreadsheets.has(fileId)); return spreadsheets.get(fileId); }, flush() {}
+    },
+    LockService: { getScriptLock: () => ({
+      tryLock: () => { if (locked) return false; locked = true; return true; },
+      releaseLock: () => { assert(locked); locked = false; }
+    }) },
+    Utilities: {
+      getUuid: () => crypto.randomUUID(),
+      DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (_, value) => [...crypto.createHash('sha256').update(typeof value === 'string' ? value : Buffer.from(value)).digest()].map(byte => byte > 127 ? byte - 256 : byte),
+      base64Decode: value => [...Buffer.from(value, 'base64')], base64Encode: bytes => Buffer.from(bytes).toString('base64'),
+      newBlob: (bytes, mime, name) => ({ bytes: [...bytes], mime, name })
+    },
+    ContentService: { MimeType: { JSON: 'application/json' }, createTextOutput: text => ({ text, setMimeType() { return this; } }) }
+  });
+  vm.runInContext(source, context, { filename: 'Code.gs' });
+  const admin = 'SYNTHETIC_ADMIN_TEST_KEY_0123456789_ABCD';
+  const member = 'SYNTHETIC_MEMBER_TEST_KEY_0123456789_ABCD';
+  context.setupWorkspace();
+  context.registerMember_(admin, '=Admin', 'admin');
+  context.registerMember_(member, '阿明', 'member');
+  const api = (action, payload = {}, key = admin) => JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ action, payload, requestId: 'test-request', accessKey: key }) } }).text);
+  const okay = (action, payload, key) => { const r = api(action, payload, key); assert.equal(r.ok, true, JSON.stringify(r)); return r.data; };
+  const inspect = carId => ({ carId, items: [{ id: 't0-r4', title: '=維修項目', tableIndex: 0, rowIndex: 4, stageCells: { 前: 1, 中: 2, 後: 3 } }], headSlots: [], metadata: { blankItemRows: [] }, warnings: [] });
+  const template = (suffix = 0, carId = '12345') => ({ carId, filename: `${carId}_維修.docx`, docxBase64: Buffer.from([80, 75, 3, 4, suffix]).toString('base64'), inspection: inspect(carId) });
+  const begin = (batchId, count = 1, stage = '前', version = 1) => okay('beginBatch', { carId: '12345', version, itemId: 't0-r4', batchId, stage, count }, member);
+  const photo = (batchId, photoId = 'photo-1', suffix = 0) => {
+    const bytes = Buffer.from([255, 216, 255, 224, suffix]);
+    return { batchId, photoId, filename: '=IMG.jpg', mime: 'image/jpeg', base64: bytes.toString('base64'), width: 1200, height: 900, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+  };
+  return { context, properties, files, spreadsheets, logs, admin, member, api, okay, inspect, template, begin, photo,
+    setHook: hook => { onCreate = hook; }, setLimit: value => { limit = value; },
+    db: () => spreadsheets.get(properties.get('DB_SHEET_ID')),
+    imported: () => okay('importTemplate', template()) };
+}
+
+module.exports = { createMock: mock, mock, source };
+
+if (require.main === module) {
+test('owner setup is idempotent; server stores hashes and roles, never plaintext keys', () => {
+  const m = mock(); const count = m.files.size;
+  const second = m.context.setupWorkspace();
+  assert.equal(m.files.size, count); assert.equal(second.adminKey, undefined);
+  assert.equal(m.okay('ping', {}, m.member).role, 'member');
+  assert.equal(m.okay('ping').role, 'admin');
+  assert.equal([...m.properties.values()].some(value => value.includes(m.admin) || value.includes(m.member)), false);
+  assert.equal(m.api('listVehicles', {}, 'incorrect').error.code, 'UNAUTHORIZED');
+  assert.equal(m.api('importTemplate', m.template(), m.member).error.code, 'FORBIDDEN');
+  assert.equal(m.logs.some(value => value.includes(m.admin) || value.includes(m.member)), false);
+  assert.equal(JSON.parse(m.context.doGet().text).error.code, 'POST_REQUIRED');
+});
+
+test('a whole batch stays invisible until complete; retries never duplicate photos', () => {
+  const m = mock(); m.imported(); m.begin('batch-1', 2);
+  const p1 = m.photo('batch-1'); const p2 = m.photo('batch-1', 'photo-2', 2);
+  m.okay('uploadPhoto', p1, m.member);
+  assert.equal(m.okay('uploadPhoto', p1, m.member).alreadyExists, true);
+  assert.equal(m.okay('getVehicle', { carId: '12345' }).photos.length, 0);
+  assert.equal(m.api('getPhoto', { photoId: 'photo-1' }).error.code, 'PHOTO_NOT_FOUND');
+  assert.equal(m.api('commitBatch', { batchId: 'batch-1' }, m.member).error.code, 'BATCH_INCOMPLETE');
+  m.okay('uploadPhoto', p2, m.member);
+  assert.equal(m.okay('commitBatch', { batchId: 'batch-1' }, m.member).uploadedCount, 2);
+  assert.equal(m.okay('commitBatch', { batchId: 'batch-1' }, m.member).state, 'COMMITTED');
+  const v = m.okay('getVehicle', { carId: '12345' });
+  assert.equal(v.photos.length, 2); assert.equal(v.counts.items[0].counts.前, 2);
+  assert.equal(m.okay('getPhoto', { photoId: 'photo-1', carId: '12345', version: 1 }).name, '=IMG.jpg');
+  assert.equal(m.api('getPhoto', { photoId: 'photo-1', carId: '54321' }).error.code, 'PHOTO_NOT_FOUND');
+});
+
+test('file checks, member ownership, private storage and quota preflight fail safely', () => {
+  const m = mock(); m.imported(); m.begin('batch-1');
+  const p = m.photo('batch-1');
+  assert.equal(m.api('uploadPhoto', { ...p, sha256: '0'.repeat(64) }, m.member).error.code, 'HASH_MISMATCH');
+  assert.equal(m.api('uploadPhoto', { ...p, mime: 'image/gif' }, m.member).error.code, 'INVALID_MIME');
+  assert.equal(m.api('uploadPhoto', p).error.code, 'BATCH_NOT_FOUND');
+  assert.equal(m.api('uploadPhoto', { ...p, base64: 'x'.repeat(4194308) }, m.member).error.code, 'FILE_TOO_LARGE');
+  m.setLimit(1);
+  assert.equal(m.api('uploadPhoto', p, m.member).error.code, 'STORAGE_FULL');
+  m.setLimit(15 * 1024 ** 3);
+  m.files.get(m.properties.get('ROOT_FOLDER_ID')).sharing = 'ANYONE';
+  assert.equal(m.api('uploadPhoto', p, m.member).error.code, 'FOLDER_NOT_PRIVATE');
+  assert.equal(m.db().sheets.get('Photos').values[1][15], 0, 'failed upload reservation is immediately retryable');
+});
+
+test('new Word versions isolate photos and identical bytes stay idempotent', () => {
+  const m = mock(); m.imported(); m.begin('old-batch'); m.okay('uploadPhoto', m.photo('old-batch'), m.member);
+  m.okay('commitBatch', { batchId: 'old-batch' }, m.member);
+  const same = m.imported(); assert.equal(same.alreadyExists, true); assert.equal(same.version, 1);
+  const next = m.okay('importTemplate', m.template(1)); assert.equal(next.version, 2); assert.equal(next.photos.length, 0);
+  assert.equal(m.okay('getVehicle', { carId: '12345', version: 1 }).photos.length, 1);
+  assert.equal(m.api('beginBatch', { carId: '12345', version: 1, itemId: 't0-r4', batchId: 'stale', stage: '前', count: 1 }, m.member).error.code, 'VERSION_CONFLICT');
+  const oldImport = m.imported(); assert.equal(oldImport.version, 2); assert.equal(oldImport.importedVersion, 1);
+  assert.equal(m.okay('getTemplate', { carId: '12345', version: 1 }).docxBase64, m.template().docxBase64);
+});
+
+test('vehicle head count is separate; audit uses only committed photos', () => {
+  const m = mock(); m.imported();
+  ['前', '中', '後', '車頭'].forEach((stage, index) => {
+    const batch = `b-${index}`; m.begin(batch, 1, stage); m.okay('uploadPhoto', m.photo(batch, `p-${index}`), m.member);
+    m.okay('commitBatch', { batchId: batch }, m.member);
+  });
+  const audit = m.okay('audit', { carId: '12345' });
+  assert.equal(audit.complete, true); assert.equal(audit.vehicleFrontCount, 1); assert.equal(audit.missing.length, 0);
+  assert.deepEqual(audit.items[0].counts, { 前: 1, 中: 1, 後: 1 });
+});
+
+test('concurrent same template import keeps only one referenced Word file', () => {
+  const m = mock(); m.setHook(() => m.imported());
+  const result = m.imported(); assert.equal(result.version, 1);
+  const words = [...m.files.values()].filter(file => file.name.endsWith('.docx'));
+  assert.equal(words.length, 2); assert.equal(words.filter(file => !file.trashed).length, 1);
+  assert.equal(m.db().sheets.get('Templates').values.length, 2);
+});
+
+test('expired concurrent photo reservation chooses one file and trashes only the losing execution file', () => {
+  const m = mock(); m.imported(); m.begin('batch-1'); const p = m.photo('batch-1');
+  m.setHook(() => {
+    const sheet = m.db().sheets.get('Photos'); sheet.values[1][15] = 0;
+    m.okay('uploadPhoto', p, m.member);
+  });
+  assert.equal(m.api('uploadPhoto', p, m.member).error.code, 'UPLOAD_SUPERSEDED');
+  m.okay('commitBatch', { batchId: 'batch-1' }, m.member);
+  assert.equal(m.okay('getVehicle', { carId: '12345' }).photos.length, 1);
+  const photos = [...m.files.values()].filter(file => file.name.endsWith('.jpg'));
+  assert.equal(photos.length, 2); assert.equal(photos.filter(file => !file.trashed).length, 1);
+  assert.equal(m.okay('getPhoto', { photoId: p.photoId }).base64, p.base64);
+});
+
+test('importing a new version during an upload cannot attach that photo to the new Word', () => {
+  const m = mock(); m.imported(); m.begin('batch-1');
+  m.setHook(() => m.okay('importTemplate', m.template(1)));
+  assert.equal(m.api('uploadPhoto', m.photo('batch-1'), m.member).error.code, 'VERSION_CONFLICT');
+  assert.equal(m.okay('getVehicle', { carId: '12345' }).photos.length, 0);
+  assert.equal([...m.files.values()].filter(file => file.name.endsWith('.jpg') && !file.trashed).length, 0);
+});
+
+test('ID conflicts, duplicate item IDs and mismatched filename/inspection car IDs are rejected', () => {
+  const m = mock();
+  assert.equal(m.api('importTemplate', { ...m.template(), carId: '54321' }).error.code, 'CAR_ID_MISMATCH');
+  assert.equal(m.api('importTemplate', { ...m.template(), inspection: m.inspect('54321') }).error.code, 'CAR_ID_MISMATCH');
+  const p = m.template(); p.inspection.items.push({ ...p.inspection.items[0] });
+  assert.equal(m.api('importTemplate', p).error.code, 'BAD_INSPECTION');
+  m.imported(); m.begin('batch-1'); m.okay('uploadPhoto', m.photo('batch-1'), m.member);
+  assert.equal(m.api('uploadPhoto', m.photo('batch-1', 'photo-1', 8), m.member).error.code, 'ID_CONFLICT');
+  assert.equal(m.api('beginBatch', { carId: '12345', version: 1, itemId: 't0-r4', batchId: 'batch-1', stage: '中', count: 1 }, m.member).error.code, 'ID_CONFLICT');
+  assert.equal(m.context.carIdFromFilename_('車號１２３４５維修.docx'), '12345');
+  assert.equal(m.context.carIdFromFilename_('123456.docx'), '123456');
+  assert.throws(() => m.context.carIdFromFilename_('12345與67890.docx'), /多個不同/);
+  assert.equal(m.context.carIdFromFilename_('12345與12345.docx'), '12345');
+  assert.equal(m.context.carIdFromFilename_('  ａｂｃ-1234 維修.docx'), 'ABC-1234 維修');
+});
+
+test('revoking a member hash removes access immediately without deploying again', () => {
+  const m = mock(); m.properties.set('REVOKE_MEMBER_HASH', m.context.sha256_(m.member)); m.context.revokeMemberKey();
+  assert.equal(m.api('ping', {}, m.member).error.code, 'UNAUTHORIZED');
+});
+
+test('prototype-like IDs cannot make a pending batch visible or corrupt lookup maps', () => {
+  const m = mock(); const t = m.template(); t.inspection.items[0].id = 'constructor';
+  m.okay('importTemplate', t);
+  m.okay('beginBatch', { carId: '12345', version: 1, itemId: 'constructor', batchId: '__proto__', stage: '前', count: 1 }, m.member);
+  m.okay('uploadPhoto', m.photo('__proto__'), m.member);
+  assert.equal(m.okay('getVehicle', { carId: '12345' }).photos.length, 0);
+  m.okay('commitBatch', { batchId: '__proto__' }, m.member);
+  assert.equal(m.okay('getVehicle', { carId: '12345' }).photos.length, 1);
+});
+
+test('valid large files reach the documented 10 MiB ceiling without regexp stack overflow', () => {
+  const m = mock(); const bytes = Buffer.alloc(10 * 1024 * 1024); bytes[0] = 80;
+  assert.equal(m.context.decode_(bytes.toString('base64'), bytes.length).length, bytes.length);
+  assert.throws(() => m.context.decode_('AAAA====', 100), /Base64/);
+  assert.throws(() => m.context.decode_('AA=A', 100), /Base64/);
+});
+
+test('text-formatted metadata preserves leading-zero vehicle and numeric IDs through Sheets', () => {
+  const m = mock(); const t = m.template(0, '00123'); t.inspection.items[0].id = '00004';
+  m.okay('importTemplate', t);
+  assert.equal(m.okay('getVehicle', { carId: '00123' }).carId, '00123');
+  m.okay('beginBatch', { carId: '00123', version: 1, itemId: '00004', batchId: '00001', stage: '前', count: 1 }, m.member);
+  m.okay('uploadPhoto', m.photo('00001', '00002'), m.member);
+  m.okay('commitBatch', { batchId: '00001' }, m.member);
+  const photo = m.okay('getVehicle', { carId: '00123' }).photos[0];
+  assert.equal(photo.photoId, '00002'); assert.equal(photo.itemId, '00004'); assert.equal(photo.batchId, '00001');
+});
+}

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#087c78">
+  <meta name="description" content="依車號整理維修前、中、後與車頭照片，整批上傳並產生維修 Word 文件。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="維修照片">
+  <title>維修照片紀錄</title>
+  <link rel="icon" type="image/svg+xml" href="./icons.svg">
+  <link rel="apple-touch-icon" href="./icon-180.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./vendor/jszip.min.js"></script>
+  <script defer src="./vendor/docx-preview.min.js"></script>
+  <script defer src="./word-engine.js"></script>
+  <script defer src="./data.js"></script>
+  <script defer src="./demo.js"></script>
+  <script defer src="./ui.js"></script>
+  <script defer src="./main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到照片紀錄</a>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand"><img src="./icons.svg" width="38" height="38" alt=""><h1>維修照片紀錄</h1></div>
+      <button class="connection-badge" id="connection-badge" type="button" data-open-settings aria-label="尚未連線，開啟設定"><span class="status-dot" aria-hidden="true"></span><span id="connection-label">尚未連線</span></button>
+    </div>
+  </header>
+
+  <main id="main" class="app-main">
+    <section class="welcome-card" id="connection-welcome" aria-labelledby="welcome-title">
+      <h2 id="welcome-title">先連接共用資料</h2>
+      <p>設定共用資料連線，或先用示範資料熟悉操作。</p>
+      <div class="button-row"><button class="button button-primary" type="button" data-open-settings>設定連線</button><button class="button button-outline" type="button" id="demo-button">體驗示範</button></div>
+    </section>
+
+    <div class="demo-notice" id="demo-notice" hidden><strong>目前為示範模式</strong><span>資料只在此裝置體驗，不會上傳到雲端。</span></div>
+    <div class="update-notice" id="update-notice" hidden><span>有新版本可用。</span><button type="button" class="text-button" id="update-button">更新版本</button></div>
+    <div id="message" class="message" role="status" aria-live="polite" hidden><span id="message-text"></span><button type="button" class="text-button" id="retry-button" hidden>重試</button><button type="button" class="icon-button message-close" id="message-close" aria-label="關閉提示">×</button></div>
+
+    <section class="panel vehicle-panel" aria-labelledby="vehicle-heading">
+      <div class="section-heading"><h2 id="vehicle-heading">選擇車號</h2><span class="field-hint" id="vehicle-count"></span></div>
+      <div class="combobox-wrap" id="vehicle-picker">
+        <label class="sr-only" for="vehicle-search">搜尋或選擇車號</label>
+        <input id="vehicle-search" class="vehicle-search" type="search" placeholder="搜尋或選擇車號" autocomplete="off" autocapitalize="characters" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vehicle-options" aria-describedby="vehicle-help" disabled>
+        <svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7 5 5 5-5"/></svg>
+        <div class="vehicle-options" id="vehicle-options" role="listbox" aria-label="車號" hidden></div>
+      </div>
+      <p class="field-hint vehicle-help" id="vehicle-help">連線後即可選擇已匯入的車輛。</p>
+      <div id="vehicle-summary" class="vehicle-summary" hidden></div>
+    </section>
+
+    <section class="panel capture-panel" aria-label="整理這批照片">
+      <div class="assignment-grid">
+        <div class="field-group">
+          <label for="item-select">維修項目</label>
+          <div class="select-wrap"><select id="item-select" disabled><option value="">可先加入照片，稍後再選項目</option></select><svg class="select-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7 5 5 5-5"/></svg></div>
+          <p class="field-hint" id="item-counts">同一批照片會放在同一個項目及階段。</p>
+        </div>
+        <fieldset class="phase-fieldset" id="phase-fieldset" disabled>
+          <legend>拍攝階段</legend>
+          <div class="phase-control" id="phase-control">
+            <label><input type="radio" name="phase" value="前" checked><span>維修前</span></label>
+            <label><input type="radio" name="phase" value="中"><span>維修中</span></label>
+            <label><input type="radio" name="phase" value="後"><span>維修後</span></label>
+          </div>
+          <div class="front-photo-phase" id="front-photo-phase" hidden>車頭照片</div>
+        </fieldset>
+      </div>
+
+      <div class="photo-zone" id="photo-zone" aria-disabled="true">
+        <input type="file" accept="image/*" multiple id="photo-input" class="sr-only file-input" disabled>
+        <label for="photo-input" class="photo-drop-target" id="photo-drop-target">
+          <svg class="photo-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="6" y="11" width="36" height="28" rx="5"/><path d="m15 11 3-5h12l3 5"/><circle cx="24" cy="25" r="8"/><path d="M35 17h1"/></svg>
+          <strong id="photo-zone-title">加入這批照片</strong>
+          <span id="photo-zone-hint">先選車號，再拍照或從相簿多選</span>
+          <span class="photo-add-label" id="photo-add-label">選取照片</span>
+        </label>
+      </div>
+
+      <section id="queue-section" class="queue-section" aria-labelledby="queue-heading" hidden>
+        <div class="section-heading queue-heading"><h3 id="queue-heading">這批照片 <span class="count-badge" id="queue-count">0</span></h3><span class="field-hint">可繼續加入</span></div>
+        <div class="photo-queue" id="photo-queue"></div>
+      </section>
+
+      <div id="progress-section" class="progress-section" role="status" aria-live="polite" hidden><div class="progress-label"><span id="progress-message">正在處理照片…</span><span id="progress-count"></span></div><progress id="upload-progress" max="100" value="0" aria-label="照片處理進度"></progress></div>
+      <div class="batch-action"><button id="submit-batch" class="button button-primary submit-button" type="button" disabled>完成這批</button><p id="batch-help" class="field-hint">多張照片可分次加入，全部加入後按完成這批。</p></div>
+    </section>
+
+    <nav class="document-actions" aria-label="文件操作"><button class="button button-outline" id="preview-button" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>預覽文件</button><button class="button button-outline" id="audit-button" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 2 2 4-4M13 7h7M4 15l2 2 4-4M13 15h7"/></svg>缺照檢查</button></nav>
+    <footer class="app-footer"><button class="text-button settings-entry" type="button" data-open-settings>設定／匯入文件</button><p>照片依車號與維修項目整理</p></footer>
+  </main>
+
+  <dialog id="settings-dialog" class="drawer" aria-labelledby="settings-title">
+    <div class="dialog-header"><h2 id="settings-title">設定與文件</h2><button type="button" class="icon-button" data-close-dialog="settings-dialog" aria-label="關閉設定">×</button></div>
+    <div class="drawer-content">
+      <form id="settings-form">
+        <h3>共用資料連線</h3><p class="field-hint">使用管理者提供的 Apps Script 網址與存取金鑰。</p>
+        <div class="field-group"><label for="backend-url">後端網址</label><input id="backend-url" name="backendUrl" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false" required></div>
+        <div class="field-group"><label for="access-key">存取金鑰</label><input id="access-key" name="accessKey" type="password" autocomplete="off" placeholder="由管理者提供" spellcheck="false" required></div>
+        <label class="checkbox-label"><input type="checkbox" id="remember-key" name="rememberKey"><span>在這台裝置記住登入</span></label>
+        <div class="field-group"><label for="operator-name">紀錄人員名稱 <span class="optional-label">（選填）</span></label><input id="operator-name" name="operatorName" type="text" placeholder="例如：維修一班" autocomplete="nickname" maxlength="80"></div>
+        <button id="settings-save" class="button button-primary full-width" type="submit">儲存並連線</button>
+        <p class="field-hint storage-note">未勾選記住登入時，金鑰只在這次瀏覽工作階段保留。照片與文件存放在你設定的 Google Drive。</p>
+      </form>
+      <section class="settings-section" aria-labelledby="import-heading"><h3 id="import-heading">匯入已填好的 Word</h3><p class="field-hint">可一次選取多份 .docx；檔名作為車號，每列維修項目會分別整理照片。</p><input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple id="import-input" class="sr-only file-input"><label for="import-input" class="button button-outline full-width file-button" id="import-label">選取 Word 文件</label><p id="import-status" class="field-hint" role="status"></p></section>
+      <section class="settings-section" aria-labelledby="photo-settings-heading"><h3 id="photo-settings-heading">照片處理</h3><p class="field-hint">照片會先縮圖壓縮，減少手機上傳時間。</p><label class="checkbox-label"><input type="checkbox" id="brighten-photos" form="settings-form" name="brighten"><span>上傳前稍微提亮（+10%）</span></label><p class="field-hint">只套用在新加入的照片。</p></section>
+      <section class="settings-section"><h3>先熟悉操作</h3><p class="field-hint">示範模式不會連線或上傳雲端。</p><button type="button" id="settings-demo-button" class="button button-outline full-width">體驗示範</button></section>
+      <p class="install-note">加入主畫面：在手機瀏覽器選單選擇「加入主畫面」。iPhone 請在 Safari 的分享選單操作。</p>
+    </div>
+  </dialog>
+
+  <dialog id="preview-dialog" class="preview-dialog" aria-labelledby="preview-title"><div class="dialog-header"><h2 id="preview-title">文件預覽</h2><button type="button" class="icon-button" data-close-dialog="preview-dialog" aria-label="關閉預覽">×</button></div><div class="preview-toolbar"><p>預覽可能與 Word 實際排版略有差異，下載後可再確認。</p><a class="button button-primary" id="download-document" download="維修照片紀錄.docx" hidden>下載 Word</a></div><div id="document-preview" class="document-preview" aria-live="polite"><p class="empty-panel">正在產生預覽…</p></div></dialog>
+  <dialog id="audit-dialog" class="audit-dialog" aria-labelledby="audit-title"><div class="dialog-header"><h2 id="audit-title">缺照檢查</h2><button type="button" class="icon-button" data-close-dialog="audit-dialog" aria-label="關閉缺照檢查">×</button></div><div class="audit-content" id="audit-content"><p class="empty-panel">正在檢查照片…</p></div></dialog>
+  <noscript><div class="noscript-message">請啟用瀏覽器的 JavaScript，才能使用照片整理與文件預覽功能。</div></noscript>
+</body>
+</html>
