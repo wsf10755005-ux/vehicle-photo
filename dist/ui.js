@@ -299,7 +299,15 @@
     $('connection-badge').dataset.state = value;
     $('connection-label').textContent = text;
     $('connection-badge').setAttribute('aria-label', `${text}，開啟設定`);
-    $('connection-welcome').hidden = ['connected', 'demo'].includes(value) || Boolean(state.vehicles.length);
+    const welcome = $('connection-welcome');
+    const connecting = value === 'connecting';
+    const failed = value === 'error';
+    $('welcome-title').textContent = connecting ? '正在進入共用工作區…' : failed ? '連線暫時未完成' : '請使用管理員提供的同事專用連結';
+    welcome.querySelector('p').textContent = connecting ? '正在讀取車輛與維修項目，請稍候。' : failed ? '請按下方「重試」，再次進入工作區。' : '開啟專用連結就能進入共用資料，不用填寫網址或金鑰。';
+    welcome.querySelector('[data-open-settings]').hidden = connecting || failed;
+    welcome.querySelector('.button-row').hidden = connecting || failed;
+    welcome.setAttribute('aria-busy', String(connecting));
+    welcome.hidden = ['connected', 'demo'].includes(value);
     $('demo-notice').hidden = value !== 'demo';
     setReady(value === 'connected' || value === 'demo');
   }
@@ -324,7 +332,7 @@
   function showMemberLink(url) {
     const parsed = new URL(url, location.href);
     if (document.documentElement.dataset.role !== 'admin' || state.demo || state.connection !== 'connected') throw new Error('請先以管理員連上共用資料。');
-    if (parsed.origin !== location.origin || parsed.pathname !== new URL('./', location.href).pathname || parsed.search !== '?v=2' || !/^#join=[A-Za-z0-9_-]{32,256}$/.test(parsed.hash)) throw new Error('同事專用連結格式不正確。');
+    if (parsed.origin !== location.origin || parsed.pathname !== new URL('./', location.href).pathname || !/^\?v=(0|[1-9]\d*)$/.test(parsed.search) || !/^#join=[A-Za-z0-9_-]{32,256}$/.test(parsed.hash)) throw new Error('同事專用連結格式不正確。');
     $('member-link-url').value = parsed.href;
     $('member-link-copy-status').textContent = '';
     closeDialog('settings-dialog');

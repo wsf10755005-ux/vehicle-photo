@@ -136,6 +136,32 @@ async function selectCar(page, carId) {
     assert.equal(await ip.locator('#demo-button').isVisible(),false);
     passed('private member link signs in with preset backend, removes its token from the address and survives reopening without settings');
     await invited.close();
+    for (const recovery of ['reload','retry']) {
+      const retryContext=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block'});
+      await retryContext.route('**/config.js*',route=>route.fulfill({contentType:'text/javascript',body:'window.VehiclePhotoConfig=Object.freeze({backendUrl:'+JSON.stringify(endpoint)+'});'}));
+      let available=false;
+      await retryContext.route(endpoint,async route=>{
+        if(!available)return route.abort('failed');
+        const req=JSON.parse(route.request().postData());
+        return route.fulfill({status:200,headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'},body:JSON.stringify(mock.api(req.action,req.payload,req.accessKey))});
+      });
+      const rp=await retryContext.newPage();
+      await rp.goto(inviteUrl);
+      await rp.waitForFunction(()=>VehiclePhotoApp.getState().busy);
+      assert.match(await rp.locator('#welcome-title').textContent(),/正在進入/);
+      assert.equal(await rp.locator('#connection-welcome [data-open-settings]').isVisible(),false);
+      await idle(rp); assert.equal(new URL(rp.url()).hash,'');
+      assert.match(await rp.locator('#welcome-title').textContent(),/連線暫時未完成/);
+      available=true;
+      if(recovery==='reload')await rp.reload();
+      else await rp.locator('#retry-button').click();
+      await idle(rp);
+      assert.equal((await state(rp)).mode,'cloud');
+      assert.equal(await rp.locator('html').getAttribute('data-role'),'member');
+      assert.equal(await rp.evaluate(()=>sessionStorage.getItem('vehicle-photo-pending-entry')),null);
+      await retryContext.close();
+      passed('interrupted invitation login recovers through '+recovery+' without needing its original token again');
+    }
     const second = await cloud.newPage(); second.on('pageerror', error => errors.push(error.message));
     await second.goto(base); await idle(second); await connect(second,endpoint,mock.member);
     assert.equal((await state(second)).carId,'00001');

@@ -20,6 +20,7 @@
     state.busy = true; UI.setBusy(true, message);
     try { return await action(); }
     catch (error) {
+      if (state.connectionFailed) UI.setConnection('error');
       if (error && ['VERSION_CONFLICT', 'VERSION_MISMATCH'].includes(error.code) && state.queue.length) {
         try { await adoptLatestDocument(); } catch (recoveryError) { showError(recoveryError); }
       } else showError(error);
@@ -140,19 +141,26 @@
   }
   async function connect(settings) {
     if (!await allowChange()) return;
+    state.lastConnectionSettings = {...settings};
+    state.connectionFailed = true;
+    UI.setConnection('connecting', '正在連線共用工作區…');
     const api = new D.CloudApi(String(settings.backendUrl || appConfig.backendUrl || '').trim(), settings.accessKey.trim());
-    const identity = await api.call('ping');
+    let identity;
+    try { identity = await api.call('ping'); }
+    catch (error) { UI.setConnection('error'); throw error; }
     state.api = api; state.identity = identity; state.vehicle = null; state.template = null; state.photoCache.clear();
     state.brighten = !!settings.brighten;
     const config = {backendUrl: api.url, operatorName: settings.operatorName || '', brighten: state.brighten, rememberKey: !!settings.rememberKey};
     localStorage.setItem('vehicle-photo-settings', JSON.stringify(config));
     sessionStorage.removeItem('vehicle-photo-key'); localStorage.removeItem('vehicle-photo-key');
     (settings.rememberKey ? localStorage : sessionStorage).setItem('vehicle-photo-key', settings.accessKey.trim());
+    sessionStorage.removeItem('vehicle-photo-pending-entry');
     UI.setConnection('connected', '團隊共用 · ' + (identity.userName || identity.name || '已連線'));
     UI.setReady(true); renderVehicle(); await refreshVehicles(); UI.closeSettings();
     if (state.vehicles.length === 1) await loadVehicle(carId(state.vehicles[0]));
     UI.showMessage(state.vehicles.length ? '已連上共用資料。先選車號；項目和階段可以在加完照片後再選。' : '共用資料庫目前沒有車輛。請管理員在設定中匯入已填好項目的 Word。', 'success');
     setRole(identity.role || 'member');
+    state.connectionFailed = false;
   }
   function setRole(role) {
     const input = document.querySelector('input[type="file"][accept*="docx"]');
@@ -174,7 +182,7 @@
       throw error;
     }
     const entry = new URL('./', location.href);
-    entry.search = 'v=2'; entry.hash = 'join=' + state.pendingInvite.memberKey;
+    entry.search = 'v=' + (appConfig.entryRevision || '3'); entry.hash = 'join=' + state.pendingInvite.memberKey;
     UI.showMemberLink(entry.href); state.pendingInvite = null;
   }
   async function openDemo() {
@@ -328,7 +336,10 @@
     state.queue = state.queue.filter(value => value.id !== detail.id); UI.renderQueue(state.queue); await saveDraft();
   }));
   UI.on('submit-batch', () => busy('完成這批照片…', submitBatch));
-  UI.on('retry', () => busy('重試這批照片…', submitBatch));
+  UI.on('retry', () => {
+    if (state.connectionFailed && state.lastConnectionSettings) return busy('重新連線共用工作區…', () => connect(state.lastConnectionSettings));
+    return busy('重試這批照片…', submitBatch);
+  });
   UI.on('preview', () => busy('準備文件預覽…', previewDocument));
   UI.on('audit', () => busy('檢查缺少的照片…', async () => { if (!state.vehicle) throw new Error('請先選擇車號。'); await reloadCurrent(); UI.renderAudit(auditData()); }));
   UI.on('audit-select', detail => UI.setSelection({itemId: detail.itemId, phase: phaseName(detail.phase)}));
@@ -349,12 +360,16 @@
     if (hasEntry) history.replaceState(history.state, '', location.pathname + location.search);
     let settings = {};
     try { settings = JSON.parse(localStorage.getItem('vehicle-photo-settings') || '{}'); } catch (_) {}
+    let pendingEntry = null;
+    try { pendingEntry = JSON.parse(sessionStorage.getItem('vehicle-photo-pending-entry') || 'null'); } catch (_) {}
     settings.backendUrl = appConfig.backendUrl || settings.backendUrl || '';
-    settings.accessKey = hasEntry ? entryKey : sessionStorage.getItem('vehicle-photo-key') || localStorage.getItem('vehicle-photo-key') || '';
+    settings.accessKey = hasEntry ? entryKey : pendingEntry?.accessKey || sessionStorage.getItem('vehicle-photo-key') || localStorage.getItem('vehicle-photo-key') || '';
     if (hasEntry) {
       if (!entryKey || !/^[A-Za-z0-9_-]{32,256}$/.test(entryKey) || entry.has('join') && entry.has('admin')) throw new Error('專用連結不完整，請向管理員取得新的連結。');
       settings.rememberKey = true;
+      sessionStorage.setItem('vehicle-photo-pending-entry', JSON.stringify({accessKey:entryKey}));
     }
+    if (pendingEntry) settings.rememberKey = true;
     UI.setSettings(settings); state.brighten = !!settings.brighten; UI.setReady(false); UI.setConnection('offline', '尚未連線');
     if (settings.backendUrl && settings.accessKey) await busy('重新連線共用資料庫…', () => connect(settings));
     else UI.showMessage('請使用管理員提供的同事專用連結，開啟後會自動進入共用工作區。', 'info');
