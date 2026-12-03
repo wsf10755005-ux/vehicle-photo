@@ -55,7 +55,9 @@ async function selectCar(page, carId) {
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
     page.on('dialog', dialog => dialog.accept());
     await page.goto(base); await idle(page);
-    await page.locator('#demo-button').click(); await idle(page);
+    assert.equal(await page.locator('#demo-button').isVisible(),false);
+    assert.equal(await page.locator('#settings-demo-button').isVisible(),false);
+    await page.evaluate(() => VehiclePhotoApp.openDemo()); await idle(page);
     assert.equal((await state(page)).carId, '00001');
     assert.equal(await page.locator('#item-select option').count(), 4);
     assert.match(await page.locator('#vehicle-summary').textContent(), /示範單位/);
@@ -66,7 +68,7 @@ async function selectCar(page, carId) {
     await queue(page, [a], 1); await queue(page, [b, a], 2);
     assert.equal(await page.locator('#item-select').inputValue(), '');
     passed('photos can be added repeatedly before choosing an item; duplicate bytes are skipped');
-    await page.reload(); await idle(page); await page.locator('#demo-button').click(); await idle(page);
+    await page.reload(); await idle(page); await page.evaluate(() => VehiclePhotoApp.openDemo()); await idle(page);
     assert.equal((await state(page)).queueCount, 2);
     passed('reopening restores the pending photo batch');
     await complete(page, item, '前');
@@ -88,6 +90,7 @@ async function selectCar(page, carId) {
 
     const mock = createMock(); const endpoint = 'https://script.google.com/macros/s/LOCAL_TEST/exec';
     const cloud = await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
+    await cloud.route('**/config.js*',route=>route.fulfill({contentType:'text/javascript',body:'window.VehiclePhotoConfig=Object.freeze({backendUrl:'+JSON.stringify(endpoint)+'});'}));
     const cp = await cloud.newPage(); cp.on('pageerror', error => errors.push(error.message)); cp.on('dialog', dialog => dialog.accept());
     let lostUploadReply = true; let lostCommitReply = true;
     await cloud.route(endpoint, async route => {
@@ -97,7 +100,10 @@ async function selectCar(page, carId) {
       if (result.ok && request.action === 'commitBatch' && lostCommitReply) { lostCommitReply = false; return route.abort('failed'); }
       return route.fulfill({status:200, headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'}, body:JSON.stringify(result)});
     });
-    await cp.goto(base); await idle(cp); await connect(cp, endpoint, mock.admin);
+    await cp.goto(base + '#admin=' + mock.admin); await idle(cp);
+    assert.equal((await state(cp)).mode,'cloud');
+    assert.equal(new URL(cp.url()).hash,'');
+    assert.equal(await cp.locator('html').getAttribute('data-role'),'admin');
     await cp.locator('#connection-badge').click();
     await cp.locator('#import-input').setInputFiles({name:'00001.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from(fixture,'base64')});
     await idle(cp); assert.equal((await state(cp)).carId, '00001', await cp.locator('#message-text').textContent());
@@ -106,6 +112,30 @@ async function selectCar(page, carId) {
     await queue(cp,[a,b],2); await complete(cp,cloudItem,'前');
     assert.equal(mock.okay('getVehicle',{carId:'00001'}).photos.length,2);
     passed('real frontend matches backend API, including lost upload and commit responses without duplicates');
+    await cp.locator('#connection-badge').click();
+    await cp.locator('#member-link-name').fill('維修同事');
+    await cp.locator('#create-member-link').click(); await idle(cp);
+    const inviteUrl = await cp.locator('#member-link-url').inputValue();
+    assert.ok(inviteUrl, await cp.locator('#message-text').textContent());
+    const inviteToken = new URL(inviteUrl).hash.slice('#join='.length);
+    assert.match(inviteToken,/^[0-9a-f]{64}$/);
+    assert.equal(mock.okay('ping',{},inviteToken).role,'member');
+    assert.equal(mock.okay('ping',{},inviteToken).userName,'維修同事');
+    await cp.locator('[data-close-dialog="member-link-dialog"]').click();
+    const invited = await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block'});
+    await invited.route('**/config.js*',route=>route.fulfill({contentType:'text/javascript',body:'window.VehiclePhotoConfig=Object.freeze({backendUrl:'+JSON.stringify(endpoint)+'});'}));
+    await invited.route(endpoint,async route=>{const req=JSON.parse(route.request().postData());return route.fulfill({status:200,headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'},body:JSON.stringify(mock.api(req.action,req.payload,req.accessKey))});});
+    const ip=await invited.newPage(); ip.on('pageerror',error=>errors.push(error.message));
+    await ip.goto(inviteUrl); await idle(ip);
+    assert.equal((await state(ip)).mode,'cloud'); assert.equal((await state(ip)).carId,'00001');
+    assert.equal(new URL(ip.url()).hash,'');
+    assert.equal(await ip.locator('#settings-form').isVisible(),false);
+    assert.equal(await ip.locator('#member-link-section').isVisible(),false);
+    assert.equal(await ip.locator('#photo-input').isEnabled(),true);
+    await ip.reload(); await idle(ip); assert.equal((await state(ip)).carId,'00001');
+    assert.equal(await ip.locator('#demo-button').isVisible(),false);
+    passed('private member link signs in with preset backend, removes its token from the address and survives reopening without settings');
+    await invited.close();
     const second = await cloud.newPage(); second.on('pageerror', error => errors.push(error.message));
     await second.goto(base); await idle(second); await connect(second,endpoint,mock.member);
     assert.equal((await state(second)).carId,'00001');

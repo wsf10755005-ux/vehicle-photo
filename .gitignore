@@ -11,3 +11,5 @@ tmp/
 .env*
 *secret*
 *credential*
+*管理員入口*
+*專用連結*

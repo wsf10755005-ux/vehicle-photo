@@ -111,6 +111,7 @@ function doPost(e) {
     require_(typeof p === 'object' && !Array.isArray(p), 'BAD_INPUT', 'payload 格式錯誤。');
     var actions = {
       ping: function () { return { userName: user.userName, role: user.role, mode: 'shared', apiVersion: VP.API_VERSION, limits: { photoBytes: VP.MAX_PHOTO_BYTES, docxBytes: VP.MAX_DOCX_BYTES, batchCount: VP.MAX_BATCH } }; },
+      provisionMember: function () { return provisionMember_(p, user); },
       listVehicles: function () { return listVehicles_(); },
       importTemplate: function () { return importTemplate_(p, user); },
       getVehicle: function () { return getVehicle_(p); },
@@ -474,6 +475,30 @@ function registerMember_(key, name, role) {
   require_(role === 'admin' || role === 'member', 'BAD_INPUT', '成員角色只能是 admin 或 member。');
   PropertiesService.getScriptProperties().setProperty('MEMBER_' + hash, JSON.stringify({ name: text_(name, 'userName', 80), role: role }));
   return hash;
+}
+
+/** Authenticated admin API: register a client-generated invitation token.
+ * Persist only its SHA-256 hash, never return or log the original token.
+ * A script lock makes retries/concurrent invitations check-and-create atomically.
+ */
+function provisionMember_(p, user) {
+  require_(user.role === 'admin', 'FORBIDDEN', '只有管理員可以建立成員連結。');
+  var name = text_(p.name, 'name', 80);
+  require_(typeof p.memberKey === 'string' && /^[a-f0-9]{64}$/i.test(p.memberKey), 'BAD_INPUT', '成員金鑰必須是隨機產生的 64 位十六進位字串。');
+  require_(p.role === undefined || p.role === 'member', 'BAD_INPUT', '成員連結只能建立一般成員。');
+  var hash = sha256_(p.memberKey);
+  return withLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    var existingJson = props.getProperty('MEMBER_' + hash);
+    if (existingJson !== null) {
+      var existing;
+      try { existing = JSON.parse(existingJson); } catch (ignored) { fail_('KEY_CONFLICT', '此成員金鑰已有設定，請使用新的隨機金鑰。'); }
+      require_(existing && existing.role === 'member' && existing.name === name, 'KEY_CONFLICT', '此成員金鑰已用於其他設定，請使用新的隨機金鑰。');
+      return { userName: existing.name, role: 'member', memberHash: hash, alreadyExists: true };
+    }
+    registerMember_(p.memberKey, name, 'member');
+    return { userName: name, role: 'member', memberHash: hash, alreadyExists: false };
+  });
 }
 
 function randomKey_() { return Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''); }

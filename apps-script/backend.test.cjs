@@ -267,4 +267,48 @@ test('text-formatted metadata preserves leading-zero vehicle and numeric IDs thr
   const photo = m.okay('getVehicle', { carId: '00123' }).photos[0];
   assert.equal(photo.photoId, '00002'); assert.equal(photo.itemId, '00004'); assert.equal(photo.batchId, '00001');
 });
+
+test('admin can provision a member invitation; same name/key retry is idempotent and never exposes the key', () => {
+  const m = mock(); const memberKey = 'ab19'.repeat(16); const count = m.properties.size;
+  const created = m.okay('provisionMember', { name: ' 小華 ', memberKey });
+  const hash = crypto.createHash('sha256').update(memberKey).digest('hex');
+  assert.deepEqual(created, { userName: '小華', role: 'member', memberHash: hash, alreadyExists: false });
+  assert.equal(m.properties.size, count + 1);
+  assert.deepEqual(JSON.parse(m.properties.get('MEMBER_' + hash)), { name: '小華', role: 'member' });
+  const retried = m.okay('provisionMember', { name: '小華', memberKey });
+  assert.deepEqual(retried, { ...created, alreadyExists: true });
+  assert.equal(m.properties.size, count + 1);
+  assert.equal(m.okay('ping', {}, memberKey).role, 'member');
+  assert.equal([...m.properties.entries()].some(([key, value]) => key.includes(memberKey) || value.includes(memberKey)), false);
+  assert.equal(JSON.stringify(created).includes(memberKey), false);
+  assert.equal(JSON.stringify(retried).includes(memberKey), false);
+  assert.equal(m.logs.some(value => value.includes(memberKey)), false);
+});
+
+test('provisionMember forbids members, role elevation, admin overwrite and same-key rename', () => {
+  const m = mock(); const memberKey = 'cd28'.repeat(16);
+  assert.equal(m.api('provisionMember', { name: '小華', memberKey }, m.member).error.code, 'FORBIDDEN');
+  assert.equal(m.api('provisionMember', { name: '小華', memberKey, role: 'admin' }).error.code, 'BAD_INPUT');
+  const adminKey = 'de37'.repeat(16); const adminHash = m.context.registerMember_(adminKey, '第二管理員', 'admin');
+  const adminBefore = m.properties.get('MEMBER_' + adminHash);
+  assert.equal(m.api('provisionMember', { name: '第二管理員', memberKey: adminKey }).error.code, 'KEY_CONFLICT');
+  assert.equal(m.properties.get('MEMBER_' + adminHash), adminBefore);
+  assert.equal(m.okay('ping', {}, adminKey).role, 'admin');
+  m.okay('provisionMember', { name: '小華', memberKey });
+  const memberHash = m.context.sha256_(memberKey); const before = m.properties.get('MEMBER_' + memberHash);
+  assert.equal(m.api('provisionMember', { name: '其他人', memberKey }).error.code, 'KEY_CONFLICT');
+  assert.equal(m.properties.get('MEMBER_' + memberHash), before);
+  assert.equal(m.api('provisionMember', { name: '另一成員', memberKey: 'ef46'.repeat(16) }, memberKey).error.code, 'FORBIDDEN');
+  assert.equal(m.logs.some(value => value.includes(memberKey) || value.includes(adminKey)), false);
+});
+
+test('provisionMember validates the 64-hex token and member name without creating properties', () => {
+  const m = mock(); const before = Object.fromEntries(m.properties);
+  const invalidKeys = ['', 'x'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'a'.repeat(32), null, 123];
+  for (const memberKey of invalidKeys) assert.equal(m.api('provisionMember', { name: '小華', memberKey }).error.code, 'BAD_INPUT');
+  for (const name of ['', '  ', 'a'.repeat(81), '姓名\n換行', null]) {
+    assert.equal(m.api('provisionMember', { name, memberKey: 'fa55'.repeat(16) }).error.code, 'BAD_INPUT');
+  }
+  assert.deepEqual(Object.fromEntries(m.properties), before);
+});
 }

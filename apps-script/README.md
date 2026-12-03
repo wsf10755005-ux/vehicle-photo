@@ -2,7 +2,11 @@
 
 此後端讓多人用手機共用維修照片。GitHub Pages 只放網頁程式；原始 Word、照片與資料庫放在管理員自己的私人 Google Drive。管理員匯入已預填 Word，成員依同一份 Word 的項目上傳照片，整批完成後才納入盤點。
 
-**目前是可檢查的程式碼與本機模擬測試版本，尚未建立任何真實雲端資料夾或試算表、上傳檔案、建立部署，亦未實測 GitHub Pages 到 Apps Script 的手機跨來源連線。** 以下雲端步驟由管理員確認後親自執行。
+**網站已發布，Google 後端已更新，管理員連線、車輛清單及建立一般成員連結已實測成功，目前為 0 輛車。** 正式手機跨裝置上傳、Word 預覽與缺照檢查可在匯入預填 Word 後驗收，沒有上傳公司 Word 或照片。
+
+同事不用填寫後端網址或金鑰，也沒有體驗示範入口。公開後端網址由 `dist/config.js` 提供；同事開啟管理員私下傳送的專用連結即可登入，此裝置會記住登入。
+
+2026-12-03：後端模擬 16 項、Word 引擎瀏覽器測試 20 項、手機與共用 API 整合 14 項通過。這些測試不會取代更新正式部署後的照片操作驗收。
 
 ## 費用與容量
 
@@ -12,37 +16,40 @@ Apps Script 有每日及同時執行配額，單次執行目前上限為 6 分�
 
 本工具限制每份 Word 10 MiB、每張 JPEG 或 PNG 3 MiB、每批最多 200 張、每份 Word 最多 500 個項目。手機前端應先縮圖，照片上傳及下載同時最多 2 張。Base64 比檔案本體約多三分之一資料量，因此每次只傳一個檔案，使用者選取一批照片後只需按一次完成。
 
-## 管理員首次設定
+## 既有工作區：管理員更新一次
 
-1. 用自己的 Google 帳戶開啟 [Apps Script](https://script.google.com/)，建立獨立專案，將本資料夾的 `Code.gs` 複製進編輯器並儲存。使用 V8 執行階段。
-2. 專案設定的「指令碼屬性」可先填 `ADMIN_NAME`，例如管理員姓名。不要填 Google 密碼，也不要把成員金鑰放入程式碼。
-3. 在編輯器選擇 `setupWorkspace`，按「執行」。只有這個手動步驟會向 Google 要求 Drive、Sheets OAuth 授權，並建立一個私人資料夾與一份私人試算表。請確認是自己的專案及帳戶後再授權。
-4. 首次成功的執行記錄會列出 `adminKey`、`adminMemberHash`、`rootFolderId`、`dbSheetId`。把 `adminKey` 複製到自己的密碼管理器；它只在產生時顯示，伺服器只保存雜湊。執行記錄仍可能保存原始產生結果，因此不要分享此 Apps Script 專案的編輯權限或金鑰截圖。
-5. 檢查 Drive 資料夾與試算表的共用權限為「受限制」，且沒有其他編輯者、檢視者。程式不會開啟「知道連結的任何人」分享。程式屬性會自動寫入 `ROOT_FOLDER_ID` 與 `DB_SHEET_ID`；再次執行會沿用，不會重建或重發既有管理員金鑰。
+1. 雙擊專案資料夾的「複製Google後端更新.cmd」，將最新 `apps-script/Code.gs` 全文複製到剪貼簿。
+2. 用工作區擁有者的 Google 帳戶開啟 [Apps Script](https://script.google.com/) 的原專案，將原程式全選、貼上並儲存；不要新建第二套工作區。
+3. 保留指令碼屬性，包括 `ROOT_FOLDER_ID`、`DB_SHEET_ID`、`MEMBER_…`，以及原本的 Drive 資料夾、Sheets 和金鑰。這次不用重新執行 `setupWorkspace`。
+4. 選「部署 → 管理部署 → 編輯鉛筆」，版本選「新增版本」後部署。沿用原部署與 `/exec` 網址，執行身分維持「自己」，存取者維持「任何人（含未登入者）」。
+5. 開啟桌面另行保存的「管理員入口.html」，在管理頁填同事名稱，按「建立同事連結」，私下把網站產生的連結交給本人。這個按鈕使用新增的 `provisionMember` API；若回應不支援此動作，表示仍在執行舊部署版本。
+6. 同事開啟專用連結即可使用，不用輸入任何連線設定。依 `QA.md` 完成 Android Chrome 與 iPhone Safari 的照片操作驗收後再日常使用。
 
-若已有空白的私人資料夾與試算表，可在步驟 3 之前先填它們的 `ROOT_FOLDER_ID`、`DB_SHEET_ID`；`setupWorkspace` 會建立需要的工作表。請使用專用試算表，勿手動改欄名、排序或刪除資料列。
+這次更新不會重建資料庫或更換原金鑰。請勿手動改試算表欄名、排序或刪除資料列。
 
-## 為成員建立與撤銷金鑰
+## 建立成員專用連結與撤銷
 
-每人用獨立金鑰，才能記錄上傳者並單獨撤銷。金鑰是本工具的存取憑證，**不是 Google 密碼**；成員無需知道管理員的 Google 密碼。
+每人建立獨立專用連結，才能記錄上傳者並單獨撤銷。連結內含本工具的登入憑證，**不是 Google 密碼**；同事不用手動複製金鑰，也不需知道管理員的 Google 密碼。
 
-1. 管理員在指令碼屬性填 `NEW_MEMBER_NAME`，例如「阿明」，並填 `NEW_MEMBER_ROLE` 為 `member`。
-2. 在編輯器手動執行 `createMemberKey`，從執行記錄複製 `memberKey`，私下交給該成員。`member` 可以查看共用資料、上傳及完成自己的批次；只有 `admin` 可以匯入或更新 Word。
-3. 要增設管理員時，使用 `NEW_MEMBER_ROLE=admin`。擁有編輯器的開發者也可在私人腳本呼叫 `createMemberKey('姓名', 'member')`。上述函式沒有公開 HTTP action。
-4. 撤銷時，執行 `listMemberHashes` 找出該人的 `memberHash`，把雜湊填入 `REVOKE_MEMBER_HASH`，再手動執行 `revokeMemberKey`。撤銷立即生效，不需重新部署；已完成照片保留。原金鑰無法從雜湊還原，遺失時建立新金鑰即可。
+1. 管理員透過自己的私人入口登入，在管理頁按「建立同事連結」。前端使用 Web Crypto 產生隨機 32 位元組金鑰，再以 `provisionMember` 註冊；只有已驗證的 `admin` 可以呼叫。
+2. `provisionMember` 固定建立 `member`，只保存金鑰 SHA-256 雜湊，不回傳或記錄原始金鑰。一般成員可以查看共用資料、上傳並完成自己的批次，不能匯入 Word 或建立其他成員連結。
+3. 管理員私下交付網站產生的 `#join=…` 專用連結。前端進入頁面時立即清除 fragment，再連線並在此裝置記住登入；換裝置或清除網站資料後，重新開啟自己的原連結即可。
+4. 撤銷時，在 Apps Script 執行 `listMemberHashes` 找出該人的 `memberHash`，把雜湊填入 `REVOKE_MEMBER_HASH`，再執行 `revokeMemberKey`。撤銷立即生效，不需重新部署；原連結及裝置儲存的憑證均無法再通過驗證，已完成照片保留。
 
-金鑰由兩個隨機 UUID 組成 64 字元 token；不要改成短密碼或電話號碼。這是可撤銷的高熵共享服務憑證，不是 Google 帳戶登入，也不提供永久安全保證。每位持有有效金鑰的成員都可讀取本工作區所有車輛的已完成資料。管理員金鑰應只交給負責匯入 Word 的人。
+「管理員入口.html」含私人管理員憑證，另存桌面，不包含在專案、ZIP 或 GitHub；只能由管理員自己保存。給同事的是網站產生的成員連結，不是這個私人 HTML。成員連結也請私下交付，不要公開或放入公開 QR code。持有有效連結的人可使用本工作區所有車輛資料，原始連結在被撤銷前可以重複登入。
 
-`ScriptProperties` 的成員資料形如 `MEMBER_<SHA256雜湊> => {"name":"阿明","role":"member"}`，不保存原始金鑰。**不要把任何金鑰放進 GitHub、網址、QR code 網址參數、查詢字串或錯誤回報。** HTTP 記錄僅包含 `requestId` 與錯誤碼，不記錄請求內容或照片。
+`ScriptProperties` 的成員資料形如 `MEMBER_<SHA256雜湊> => {"name":"阿明","role":"member"}`，不保存原始金鑰。fragment 不會作為 GitHub 的 HTTP 請求路徑或查詢參數傳送；API 認證仍放在 POST 本文。網址列清除 fragment 不代表原始連結失效。不要將私人入口、原始連結或金鑰放進公開程式、一般查詢參數或錯誤回報。HTTP 記錄僅包含 `requestId` 與錯誤碼，不記錄請求內容或照片。
+
+維護用的 `createMemberKey` 仍可由 Apps Script 編輯器執行：設定 `NEW_MEMBER_NAME`、`NEW_MEMBER_ROLE=member` 後執行，記錄欄位為 `memberKey`。這是備用管理方式，不是同事日常操作。建立全新工作區時才執行 `setupWorkspace`；首次顯示的管理員憑證欄位是 `adminKey`，不是 `adminMemberHash`、資料夾 ID 或試算表 ID。
 
 ## 發布 Web App 並連接網頁
 
-在管理員確認要啟用後：
+既有工作區按上方步驟更新原部署即可。新建或移轉工作區時，完整設定如下：
 
 1. Apps Script 選「部署」→「新增部署」→「網頁應用程式」。
 2. 「執行身分」選自己。「誰可以存取」選可讓未登入成員存取的「任何人」。這會開放 API 入口，API 內仍要求成員金鑰；Google Workspace 管理政策可能不提供此選項。[Google Web App 部署與執行身分](https://developers.google.com/apps-script/guides/web)
-3. 複製以 `/exec` 結尾的部署網址，填入手機網頁的後端網址欄。使用者另外輸入自己的成員金鑰。不要使用僅開發者可用的 `/dev` 網址。
-4. 前端呼叫 `ping`，確認姓名、`role` 與 `mode: "shared"`。部署更新程式後，需在「管理部署」選擇新版本。
+3. 將以 `/exec` 結尾的部署網址填入 `dist/config.js` 的 `backendUrl`，只放公開服務網址，不放登入憑證。不要使用僅開發者可用的 `/dev` 網址。管理員入口另外保存，不放到網站或下載包。
+4. 管理員登入後確認 `ping` 的姓名、`role` 與 `mode: "shared"`。部署更新程式後，需在「管理部署」選擇新版本；沿用原部署可維持原網址。
 5. 按 `QA.md` 在 Android Chrome 與 iPhone Safari 完成實際驗收後，才交給其他人日常使用。
 
 Apps Script `ContentService` 官方說明要求 HTTP 客戶端追蹤到 `script.googleusercontent.com` 的一次性重新導向。[Google Content Service 重新導向](https://developers.google.com/apps-script/guides/content#redirects)
@@ -51,10 +58,10 @@ Apps Script `ContentService` 官方說明要求 HTTP 客戶端追蹤到 `script.
 
 ## HTTP API
 
-所有 API 都用 POST，不把金鑰或檔案 ID 放到 URL：
+所有 API 都用 POST，不把金鑰或檔案 ID 放到 API URL。私人入口的 fragment 僅由前端取得，隨即從網址列清除：
 
 ```js
-// endpoint 與 accessKey 由使用者在介面輸入；不要把真實值寫進程式。
+// endpoint 由公開 config 提供；accessKey 來自私人入口或此裝置，不寫入公開程式。
 async function callApi(endpoint, accessKey, action, payload = {}) {
   const requestId = crypto.randomUUID();
   const response = await fetch(endpoint, {
@@ -76,6 +83,7 @@ async function callApi(endpoint, accessKey, action, payload = {}) {
 | action | payload | data 主要內容 |
 | --- | --- | --- |
 | `ping` | `{}` | `userName, role, mode, apiVersion, limits` |
+| `provisionMember` | `{name,memberKey}` | `{userName,role:'member',memberHash,alreadyExists}`；僅 admin，固定建立一般成員，不回傳原始金鑰 |
 | `listVehicles` | `{}` | `{vehicles:[{carId,version,templateVersion,filename,itemCount,updatedAt}]}` |
 | `importTemplate` | `{carId,filename,docxBase64,inspection}` | 最新 `getVehicle` 資料，另含 `importedVersion,alreadyExists`；僅 admin |
 | `getVehicle` | `{carId,version?}` | `carId,version,templateVersion,filename,inspection,items,photos,counts`；未指定版本取最新 |

@@ -3,7 +3,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const subscribers = new Map();
-  const state = { vehicles: [], items: [], queue: [], vehicleId: '', renderedVehicleId: '', itemId: '', phase: '前', repairPhase: '前', ready: false, busy: false, busyMessage: '', activeOption: -1, shownVehicles: [], previewUrl: null, previewToken: 0, registration: null, updateRequested: false };
+  const state = { vehicles: [], items: [], queue: [], vehicleId: '', renderedVehicleId: '', itemId: '', phase: '前', repairPhase: '前', ready: false, busy: false, busyMessage: '', connection: 'offline', demo: false, activeOption: -1, shownVehicles: [], previewUrl: null, previewToken: 0, registration: null, updateRequested: false };
   const phases = { '前': '維修前', '中': '維修中', '後': '維修後', '車頭': '車頭照片' };
   const phaseAliases = { before: '前', during: '中', after: '後', front: '車頭', '維修前': '前', '維修中': '中', '維修後': '後' };
   const normalisePhase = phase => phases[phase] ? phase : (phaseAliases[phase] || '前');
@@ -37,6 +37,8 @@
   function syncControls() {
     const hasVehicle = Boolean(state.vehicleId);
     const active = hasVehicle && state.ready && !state.busy;
+    const isAdmin = document.documentElement.dataset.role === 'admin';
+    const canInvite = state.ready && isAdmin && !state.demo && state.connection === 'connected';
     $('vehicle-search').disabled = !state.ready || !state.vehicles.length || state.busy;
     $('item-select').disabled = !active;
     $('phase-fieldset').disabled = !active || state.itemId === '__vehicle__';
@@ -47,9 +49,16 @@
     $('submit-batch').disabled = !active || !state.itemId || !state.queue.length;
     $('submit-batch').textContent = state.busy ? (state.busyMessage || '處理中…') : '完成這批';
     $('settings-save').disabled = state.busy;
-    const cannotImport = state.busy || !state.ready || document.documentElement.dataset.role !== 'admin';
+    const cannotImport = state.busy || !state.ready || !isAdmin;
     $('import-input').disabled = cannotImport;
     $('import-label').setAttribute('aria-disabled', String(cannotImport));
+    $('import-section').hidden = !isAdmin || !state.ready;
+    $('settings-form').hidden = state.ready && !isAdmin;
+    $('member-link-section').hidden = !canInvite;
+    $('member-link-name').disabled = state.busy || !canInvite;
+    $('create-member-link').disabled = state.busy || !canInvite;
+    $('settings-title').textContent = state.ready ? (isAdmin ? '管理員設定與文件' : '照片設定') : '管理員登入';
+    document.querySelectorAll('.settings-entry').forEach(button => { button.textContent = state.ready ? (isAdmin ? '設定／匯入文件' : '照片設定') : '管理員登入'; });
     $('demo-button').disabled = state.busy;
     $('settings-demo-button').disabled = state.busy;
     ['backend-url', 'access-key', 'remember-key', 'operator-name', 'brighten-photos'].forEach(id => { $(id).disabled = state.busy; });
@@ -276,9 +285,15 @@
     }
   }
   function setReady(ready) { state.ready = Boolean(ready); syncControls(); }
+  function setRole(role, options = {}) {
+    document.documentElement.dataset.role = ['admin', 'member'].includes(role) ? role : 'guest';
+    state.demo = Boolean(options.demo);
+    syncControls();
+  }
   function setConnection(connection, label) {
     const aliases = { online: 'connected', disconnected: 'offline', pending: 'connecting', failed: 'error' };
     const value = aliases[connection] || connection || 'offline';
+    state.connection = value;
     const labels = { connected: '已連線', offline: '尚未連線', connecting: '連線中', demo: '示範模式', error: '連線失敗' };
     const text = label || labels[value] || value;
     $('connection-badge').dataset.state = value;
@@ -306,6 +321,15 @@
     document.body.classList.add('modal-open');
   }
   function closeDialog(id) { $(id)?.close(); }
+  function showMemberLink(url) {
+    const parsed = new URL(url, location.href);
+    if (document.documentElement.dataset.role !== 'admin' || state.demo || state.connection !== 'connected') throw new Error('請先以管理員連上共用資料。');
+    if (parsed.origin !== location.origin || parsed.pathname !== new URL('./', location.href).pathname || parsed.search !== '?v=2' || !/^#join=[A-Za-z0-9_-]{32,256}$/.test(parsed.hash)) throw new Error('同事專用連結格式不正確。');
+    $('member-link-url').value = parsed.href;
+    $('member-link-copy-status').textContent = '';
+    closeDialog('settings-dialog');
+    openDialog('member-link-dialog');
+  }
   function clearPreview() {
     state.previewToken++;
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
@@ -442,7 +466,10 @@
   document.querySelectorAll('[data-open-settings]').forEach(button => button.addEventListener('click', () => openDialog('settings-dialog')));
   document.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => closeDialog(button.dataset.closeDialog)));
   document.querySelectorAll('dialog').forEach(dialog => {
-    dialog.addEventListener('close', () => { if (!document.querySelector('dialog[open]')) document.body.classList.remove('modal-open'); });
+    dialog.addEventListener('close', () => {
+      if (dialog.id === 'member-link-dialog') { $('member-link-url').value = ''; $('member-link-copy-status').textContent = ''; }
+      if (!document.querySelector('dialog[open]')) document.body.classList.remove('modal-open');
+    });
     dialog.addEventListener('click', event => {
       if (event.target !== dialog) return;
       const rect = dialog.getBoundingClientRect();
@@ -450,6 +477,22 @@
     });
   });
   $('settings-form').addEventListener('submit', event => { event.preventDefault(); emit('settings-save', getSettings()); });
+  $('create-member-link').addEventListener('click', () => {
+    if (!$('create-member-link').disabled) emit('create-member-link', {name: $('member-link-name').value.trim() || '同事'});
+  });
+  $('member-link-url').addEventListener('focus', event => event.target.select());
+  $('copy-member-link').addEventListener('click', async () => {
+    const input = $('member-link-url');
+    if (!input.value) return;
+    try {
+      if (!window.isSecureContext || !navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(input.value);
+      $('member-link-copy-status').textContent = '已複製，可以私下傳給同事。';
+    } catch (_) {
+      input.focus(); input.select(); input.setSelectionRange(0, input.value.length);
+      $('member-link-copy-status').textContent = '連結已選取，請按 Ctrl+C，或在手機長按後選擇「複製」。';
+    }
+  });
   $('brighten-photos').addEventListener('change', () => emit('photo-setting-change', { brighten: $('brighten-photos').checked }));
   $('import-input').addEventListener('change', event => {
     const files = Array.from(event.target.files || []);
@@ -481,6 +524,6 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (state.updateRequested) location.reload(); });
   }
 
-  window.VehiclePhotoUI = { on, renderVehicles, renderVehicle, renderItems, renderQueue, setBusy, setProgress, showMessage, renderAudit, showPreview, clearPreview, setPreviewLoading, setConnection, setReady, setSettings, getSettings, setSelection, getSelection, openSettings: () => openDialog('settings-dialog'), closeSettings: () => closeDialog('settings-dialog'), closeDialog, setImportStatus: text => { $('import-status').textContent = text || ''; }, dispose: clearPreview };
+  window.VehiclePhotoUI = { on, renderVehicles, renderVehicle, renderItems, renderQueue, setBusy, setProgress, showMessage, renderAudit, showPreview, clearPreview, setPreviewLoading, showMemberLink, setRole, setConnection, setReady, setSettings, getSettings, setSelection, getSelection, openSettings: () => openDialog('settings-dialog'), closeSettings: () => closeDialog('settings-dialog'), closeDialog, setImportStatus: text => { $('import-status').textContent = text || ''; }, dispose: clearPreview };
   syncControls();
 })();

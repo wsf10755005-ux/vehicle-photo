@@ -12,14 +12,15 @@
   <link rel="icon" type="image/svg+xml" href="./icons.svg">
   <link rel="apple-touch-icon" href="./icon-180.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=2">
   <script defer src="./vendor/jszip.min.js"></script>
   <script defer src="./vendor/docx-preview.min.js"></script>
   <script defer src="./word-engine.js"></script>
   <script defer src="./data.js"></script>
   <script defer src="./demo.js"></script>
-  <script defer src="./ui.js"></script>
-  <script defer src="./main.js"></script>
+  <script defer src="./ui.js?v=2"></script>
+  <script defer src="./config.js?v=2"></script>
+  <script defer src="./main.js?v=2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到照片紀錄</a>
@@ -32,9 +33,9 @@
 
   <main id="main" class="app-main">
     <section class="welcome-card" id="connection-welcome" aria-labelledby="welcome-title">
-      <h2 id="welcome-title">先連接共用資料</h2>
-      <p>設定共用資料連線，或先用示範資料熟悉操作。</p>
-      <div class="button-row"><button class="button button-primary" type="button" data-open-settings>設定連線</button><button class="button button-outline" type="button" id="demo-button">體驗示範</button></div>
+      <h2 id="welcome-title">請使用管理員提供的同事專用連結</h2>
+      <p>開啟專用連結就能進入共用資料，不用填寫網址或金鑰。</p>
+      <div class="button-row"><button class="button button-outline" type="button" data-open-settings>管理員登入</button><button class="button button-primary" type="button" id="demo-button" hidden>體驗示範</button></div>
     </section>
 
     <div class="demo-notice" id="demo-notice" hidden><strong>目前為示範模式</strong><span>資料只在此裝置體驗，不會上傳到雲端。</span></div>
@@ -91,14 +92,14 @@
     </section>
 
     <nav class="document-actions" aria-label="文件操作"><button class="button button-outline" id="preview-button" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>預覽文件</button><button class="button button-outline" id="audit-button" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 2 2 4-4M13 7h7M4 15l2 2 4-4M13 15h7"/></svg>缺照檢查</button></nav>
-    <footer class="app-footer"><button class="text-button settings-entry" type="button" data-open-settings>設定／匯入文件</button><p>照片依車號與維修項目整理</p></footer>
+    <footer class="app-footer"><button class="text-button settings-entry" type="button" data-open-settings>管理員登入</button><p>照片依車號與維修項目整理</p></footer>
   </main>
 
   <dialog id="settings-dialog" class="drawer" aria-labelledby="settings-title">
-    <div class="dialog-header"><h2 id="settings-title">設定與文件</h2><button type="button" class="icon-button" data-close-dialog="settings-dialog" aria-label="關閉設定">×</button></div>
+    <div class="dialog-header"><h2 id="settings-title">管理員登入</h2><button type="button" class="icon-button" data-close-dialog="settings-dialog" aria-label="關閉設定">×</button></div>
     <div class="drawer-content">
       <form id="settings-form">
-        <h3>共用資料連線</h3><p class="field-hint">使用管理者提供的 Apps Script 網址與存取金鑰。</p>
+        <h3>管理員連線設定</h3><p class="field-hint">這裡只供管理員設定。同事直接開啟專用連結即可使用。</p>
         <div class="field-group"><label for="backend-url">後端網址</label><input id="backend-url" name="backendUrl" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false" required></div>
         <div class="field-group"><label for="access-key">存取金鑰</label><input id="access-key" name="accessKey" type="password" autocomplete="off" placeholder="由管理者提供" spellcheck="false" required></div>
         <label class="checkbox-label"><input type="checkbox" id="remember-key" name="rememberKey"><span>在這台裝置記住登入</span></label>
@@ -106,13 +107,15 @@
         <button id="settings-save" class="button button-primary full-width" type="submit">儲存並連線</button>
         <p class="field-hint storage-note">未勾選記住登入時，金鑰只在這次瀏覽工作階段保留。照片與文件存放在你設定的 Google Drive。</p>
       </form>
-      <section class="settings-section" aria-labelledby="import-heading"><h3 id="import-heading">匯入已填好的 Word</h3><p class="field-hint">可一次選取多份 .docx；檔名作為車號，每列維修項目會分別整理照片。</p><input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple id="import-input" class="sr-only file-input"><label for="import-input" class="button button-outline full-width file-button" id="import-label">選取 Word 文件</label><p id="import-status" class="field-hint" role="status"></p></section>
+      <section class="settings-section" id="member-link-section" aria-labelledby="member-link-heading" hidden><h3 id="member-link-heading">同事專用連結</h3><p class="field-hint">建立連結後，私下傳給同事。他們開啟連結就能選車、整理照片，不用填寫連線設定。</p><div class="field-group"><label for="member-link-name">連結名稱 <span class="optional-label">（選填）</span></label><input id="member-link-name" type="text" value="同事" placeholder="例如：維修一班" maxlength="80" autocomplete="off"></div><button id="create-member-link" class="button button-primary full-width" type="button" disabled>建立同事連結</button></section>
+      <section class="settings-section" id="import-section" aria-labelledby="import-heading" hidden><h3 id="import-heading">匯入已填好的 Word</h3><p class="field-hint">可一次選取多份 .docx；檔名作為車號，每列維修項目會分別整理照片。</p><input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple id="import-input" class="sr-only file-input"><label for="import-input" class="button button-outline full-width file-button" id="import-label">選取 Word 文件</label><p id="import-status" class="field-hint" role="status"></p></section>
       <section class="settings-section" aria-labelledby="photo-settings-heading"><h3 id="photo-settings-heading">照片處理</h3><p class="field-hint">照片會先縮圖壓縮，減少手機上傳時間。</p><label class="checkbox-label"><input type="checkbox" id="brighten-photos" form="settings-form" name="brighten"><span>上傳前稍微提亮（+10%）</span></label><p class="field-hint">只套用在新加入的照片。</p></section>
-      <section class="settings-section"><h3>先熟悉操作</h3><p class="field-hint">示範模式不會連線或上傳雲端。</p><button type="button" id="settings-demo-button" class="button button-outline full-width">體驗示範</button></section>
+      <section class="settings-section" hidden><button type="button" id="settings-demo-button" class="button button-outline full-width" hidden>體驗示範</button></section>
       <p class="install-note">加入主畫面：在手機瀏覽器選單選擇「加入主畫面」。iPhone 請在 Safari 的分享選單操作。</p>
     </div>
   </dialog>
 
+  <dialog id="member-link-dialog" class="member-link-dialog" aria-labelledby="member-link-dialog-title"><div class="dialog-header"><h2 id="member-link-dialog-title">同事專用連結</h2><button type="button" class="icon-button" data-close-dialog="member-link-dialog" aria-label="關閉同事專用連結">×</button></div><div class="member-link-content"><p>將這個連結私下傳給同事，開啟後就能進入共用資料。</p><label for="member-link-url">專用連結</label><input id="member-link-url" type="text" readonly autocomplete="off" spellcheck="false" aria-describedby="member-link-help"><button class="button button-primary full-width" id="copy-member-link" type="button">複製同事連結</button><p id="member-link-copy-status" class="field-hint" role="status" aria-live="polite"></p><p id="member-link-help" class="member-link-note">持有這個連結的人即可使用共用資料，請只提供給可使用資料的同事。</p></div></dialog>
   <dialog id="preview-dialog" class="preview-dialog" aria-labelledby="preview-title"><div class="dialog-header"><h2 id="preview-title">文件預覽</h2><button type="button" class="icon-button" data-close-dialog="preview-dialog" aria-label="關閉預覽">×</button></div><div class="preview-toolbar"><p>預覽可能與 Word 實際排版略有差異，下載後可再確認。</p><a class="button button-primary" id="download-document" download="維修照片紀錄.docx" hidden>下載 Word</a></div><div id="document-preview" class="document-preview" aria-live="polite"><p class="empty-panel">正在產生預覽…</p></div></dialog>
   <dialog id="audit-dialog" class="audit-dialog" aria-labelledby="audit-title"><div class="dialog-header"><h2 id="audit-title">缺照檢查</h2><button type="button" class="icon-button" data-close-dialog="audit-dialog" aria-label="關閉缺照檢查">×</button></div><div class="audit-content" id="audit-content"><p class="empty-panel">正在檢查照片…</p></div></dialog>
   <noscript><div class="noscript-message">請啟用瀏覽器的 JavaScript，才能使用照片整理與文件預覽功能。</div></noscript>

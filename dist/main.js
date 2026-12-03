@@ -3,6 +3,7 @@
   const UI = window.VehiclePhotoUI;
   const D = window.VehiclePhotoData;
   const Word = window.VehicleWordEngine;
+  const appConfig = window.VehiclePhotoConfig || {};
   const state = {api: null, identity: null, vehicles: [], vehicle: null, queue: [], batch: null, busy: false, template: null, photoCache: new Map(), brighten: false};
   const drafts = new D.LocalStore();
   const phaseName = stage => ({before: '前', during: '中', after: '後', front: '車頭', head: '車頭', 維修前: '前', 維修中: '中', 維修後: '後'}[stage] || stage);
@@ -139,7 +140,7 @@
   }
   async function connect(settings) {
     if (!await allowChange()) return;
-    const api = new D.CloudApi(settings.backendUrl.trim(), settings.accessKey.trim());
+    const api = new D.CloudApi(String(settings.backendUrl || appConfig.backendUrl || '').trim(), settings.accessKey.trim());
     const identity = await api.call('ping');
     state.api = api; state.identity = identity; state.vehicle = null; state.template = null; state.photoCache.clear();
     state.brighten = !!settings.brighten;
@@ -157,6 +158,24 @@
     const input = document.querySelector('input[type="file"][accept*="docx"]');
     if (input) input.disabled = role !== 'admin';
     document.documentElement.dataset.role = role;
+    if (UI.setRole) UI.setRole(role, {demo: !!state.api?.demo});
+  }
+  async function createMemberLink(name) {
+    if (!state.api || state.api.demo || state.identity?.role !== 'admin') throw new Error('請先使用管理員入口連線正式工作區。');
+    name = String(name || '同事').trim();
+    if (!name || name.length > 80) throw new Error('請填入80字以內的連結名稱。');
+    if (!state.pendingInvite || state.pendingInvite.name !== name) {
+      const memberKey = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+      state.pendingInvite = {name, memberKey};
+    }
+    try { await state.api.call('provisionMember', state.pendingInvite); }
+    catch (error) {
+      if (error.code === 'UNKNOWN_ACTION') throw new Error('管理員需先更新一次 Google 後端並部署新版本，之後即可直接在這裡建立同事連結。');
+      throw error;
+    }
+    const entry = new URL('./', location.href);
+    entry.search = 'v=2'; entry.hash = 'join=' + state.pendingInvite.memberKey;
+    UI.showMemberLink(entry.href); state.pendingInvite = null;
   }
   async function openDemo() {
     if (!await allowChange()) return;
@@ -298,6 +317,7 @@
     } finally { UI.setPreviewLoading(false); }
   }
   UI.on('settings-save', detail => busy('連線共用資料庫…', () => connect(detail)));
+  UI.on('create-member-link', detail => busy('建立同事專用連結…', () => createMemberLink(detail.name)));
   UI.on('demo', () => busy('準備本機示範…', openDemo));
   UI.on('vehicle-change', detail => { if (detail.vehicleId) busy('讀取車輛文件…', () => selectVehicle(detail.vehicleId)); });
   UI.on('files-selected', detail => busy('準備照片…', () => addFiles(detail.files)));
@@ -323,12 +343,21 @@
   window.addEventListener('beforeunload', event => { if (state.queue.length) { event.preventDefault(); event.returnValue = ''; } });
   window.VehiclePhotoApp = {getState: () => ({mode: state.api ? state.api.demo ? 'demo' : 'cloud' : 'offline', carId: state.vehicle?.carId || '', version: currentVersion(), queueCount: state.queue.length, busy: state.busy, pendingBatch: !!state.batch}), auditData, openDemo, previewDocument};
   async function initialize() {
+    const entry = new URLSearchParams(location.hash.slice(1));
+    const entryKey = entry.get('join') || entry.get('admin');
+    const hasEntry = entry.has('join') || entry.has('admin');
+    if (hasEntry) history.replaceState(history.state, '', location.pathname + location.search);
     let settings = {};
     try { settings = JSON.parse(localStorage.getItem('vehicle-photo-settings') || '{}'); } catch (_) {}
-    settings.accessKey = sessionStorage.getItem('vehicle-photo-key') || localStorage.getItem('vehicle-photo-key') || '';
+    settings.backendUrl = appConfig.backendUrl || settings.backendUrl || '';
+    settings.accessKey = hasEntry ? entryKey : sessionStorage.getItem('vehicle-photo-key') || localStorage.getItem('vehicle-photo-key') || '';
+    if (hasEntry) {
+      if (!entryKey || !/^[A-Za-z0-9_-]{32,256}$/.test(entryKey) || entry.has('join') && entry.has('admin')) throw new Error('專用連結不完整，請向管理員取得新的連結。');
+      settings.rememberKey = true;
+    }
     UI.setSettings(settings); state.brighten = !!settings.brighten; UI.setReady(false); UI.setConnection('offline', '尚未連線');
     if (settings.backendUrl && settings.accessKey) await busy('重新連線共用資料庫…', () => connect(settings));
-    else UI.showMessage('先設定團隊連線，或按「體驗示範」試操作。示範資料只留在這台裝置。', 'info');
+    else UI.showMessage('請使用管理員提供的同事專用連結，開啟後會自動進入共用工作區。', 'info');
   }
   initialize().catch(showError);
 })();
