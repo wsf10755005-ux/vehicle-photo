@@ -21,9 +21,14 @@ function mock() {
   function makeFile(name, bytes = [], folder = false) {
     const fileId = id();
     const file = {
-      id: fileId, name, bytes: [...bytes], trashed: false, sharing: 'PRIVATE', editors: [], viewers: [], folder,
+      id: fileId, name, bytes: [...bytes], trashed: false, sharing: 'PRIVATE', permission: 'NONE', shareCalls: 0, editors: [], viewers: [], folder,
       getId() { return this.id; }, getSize() { return this.bytes.length; },
+      getName() { return this.name; }, getUrl() { return `https://drive.google.com/drive/folders/${this.id}`; },
       getSharingAccess() { return this.sharing; }, getEditors() { return this.editors; }, getViewers() { return this.viewers; },
+      getSharingPermission() { return this.permission; },
+      setSharing(access, permission) { this.shareCalls++; this.sharing = access; this.permission = permission; return this; },
+      getFiles() { return { hasNext: () => [...files.values()].some(child => child.parent === this.id && !child.folder && !child.trashed) }; },
+      getFolders() { return { hasNext: () => [...files.values()].some(child => child.parent === this.id && child.folder && !child.trashed) }; },
       moveTo(parent) { this.parent = parent.getId(); return this; }, setTrashed(value) { this.trashed = value; return this; },
       isTrashed() { return this.trashed; },
       getBlob() { assert.equal(this.trashed, false); return { getBytes: () => [...this.bytes] }; },
@@ -71,7 +76,7 @@ function mock() {
     console: { log: value => logs.push(value), error: value => logs.push(value), warn: value => logs.push(value) },
     PropertiesService: { getScriptProperties: () => propService },
     DriveApp: {
-      Access: { PRIVATE: 'PRIVATE' },
+      Access: { PRIVATE: 'PRIVATE', ANYONE_WITH_LINK: 'ANYONE_WITH_LINK' }, Permission: { EDIT: 'EDIT' },
       createFolder: name => makeFile(name, [], true), getFolderById: fileId => { assert(files.get(fileId)?.folder); return files.get(fileId); },
       getFileById: fileId => { assert(files.has(fileId), `missing mock file ${fileId}`); return files.get(fileId); },
       getStorageLimit: () => limit,
@@ -116,7 +121,7 @@ function mock() {
   return { context, properties, files, spreadsheets, logs, admin, member, api, okay, inspect, template, begin, photo,
     setHook: hook => { onCreate = hook; }, setLimit: value => { limit = value; },
     db: () => spreadsheets.get(properties.get('DB_SHEET_ID')),
-    imported: () => okay('importTemplate', template()) };
+    imported: () => okay('importTemplate', template(), member) };
 }
 
 module.exports = { createMock: mock, mock, source };
@@ -130,7 +135,13 @@ test('owner setup is idempotent; server stores hashes and roles, never plaintext
   assert.equal(m.okay('ping').role, 'admin');
   assert.equal([...m.properties.values()].some(value => value.includes(m.admin) || value.includes(m.member)), false);
   assert.equal(m.api('listVehicles', {}, 'incorrect').error.code, 'UNAUTHORIZED');
-  assert.equal(m.api('importTemplate', m.template(), m.member).error.code, 'FORBIDDEN');
+  const importedByMember = m.okay('importTemplate', m.template(), m.member);
+  assert.equal(importedByMember.carId, '12345');
+  assert.equal(importedByMember.version, 1);
+  const filesBeforeUnauthenticatedImport = m.files.size;
+  assert.equal(m.api('importTemplate', m.template(1), 'incorrect').error.code, 'UNAUTHORIZED');
+  assert.equal(m.api('importTemplate', m.template(1), '').error.code, 'UNAUTHORIZED');
+  assert.equal(m.files.size, filesBeforeUnauthenticatedImport);
   assert.equal(m.logs.some(value => value.includes(m.admin) || value.includes(m.member)), false);
   assert.equal(JSON.parse(m.context.doGet().text).error.code, 'POST_REQUIRED');
 });
@@ -310,5 +321,89 @@ test('provisionMember validates the 64-hex token and member name without creatin
     assert.equal(m.api('provisionMember', { name, memberKey: 'fa55'.repeat(16) }).error.code, 'BAD_INPUT');
   }
   assert.deepEqual(Object.fromEntries(m.properties), before);
+});
+
+test('admin shares a separate empty collaboration folder and populated-folder retries never reapply sharing', () => {
+  const m = mock(); const folder = m.context.DriveApp.createFolder('車輛部');
+  assert.equal(m.okay('ping', {}, m.member).sharedFolderUrl, '');
+  const shared = m.okay('shareCollaborationFolder', { folderId: folder.id });
+  assert.deepEqual(shared, { folderId: folder.id, name: '車輛部', url: folder.getUrl(), access: 'anyone_with_link', role: 'writer' });
+  assert.equal(folder.sharing, 'ANYONE_WITH_LINK'); assert.equal(folder.permission, 'EDIT'); assert.equal(folder.shareCalls, 1);
+  assert.equal(m.properties.get('COLLABORATION_FOLDER_ID'), folder.id);
+  assert.equal(m.properties.get('COLLABORATION_FOLDER_URL'), folder.getUrl());
+  folder.createFile({ name: '同事新增.docx', bytes: [80, 75, 3, 4] });
+  assert.deepEqual(m.okay('shareCollaborationFolder', { folderId: folder.id }), shared);
+  assert.equal(folder.shareCalls, 1, 'repeat setup must not reapply sharing after files are added');
+  const other = m.context.DriveApp.createFolder('車輛部');
+  assert.equal(m.api('shareCollaborationFolder', { folderId: other.id }).error.code, 'FOLDER_ALREADY_CONFIGURED');
+  assert.equal(other.shareCalls, 0);
+  m.context.DriveApp.getFolderById = () => { throw new Error('ping must not call Drive'); };
+  m.context.DriveApp.getFileById = () => { throw new Error('ping must not call Drive'); };
+  assert.equal(m.okay('ping', {}, m.member).sharedFolderUrl, shared.url);
+});
+
+test('collaboration sharing rejects members, unauthenticated calls and the private app folder/database', () => {
+  const m = mock(); const folder = m.context.DriveApp.createFolder('車輛部');
+  assert.equal(m.api('shareCollaborationFolder', { folderId: folder.id }, m.member).error.code, 'FORBIDDEN');
+  assert.equal(m.api('shareCollaborationFolder', { folderId: folder.id }, '').error.code, 'UNAUTHORIZED');
+  for (const key of ['ROOT_FOLDER_ID', 'DB_SHEET_ID']) {
+    const file = m.files.get(m.properties.get(key)); file.name = '車輛部';
+    assert.equal(m.api('shareCollaborationFolder', { folderId: file.id }).error.code, 'PRIVATE_STORAGE_PROTECTED');
+    assert.equal(file.sharing, 'PRIVATE'); assert.equal(file.shareCalls, 0);
+  }
+  assert.equal(folder.shareCalls, 0); assert.equal(m.properties.has('COLLABORATION_FOLDER_ID'), false);
+});
+
+test('first collaboration setup rejects wrong names, trash, files and subfolders without changing sharing', () => {
+  const m = mock();
+  const wrong = m.context.DriveApp.createFolder('車輛部備份');
+  assert.equal(m.api('shareCollaborationFolder', { folderId: wrong.id }).error.code, 'INVALID_COLLABORATION_FOLDER');
+  const trash = m.context.DriveApp.createFolder('車輛部'); trash.trashed = true;
+  assert.equal(m.api('shareCollaborationFolder', { folderId: trash.id }).error.code, 'INVALID_COLLABORATION_FOLDER');
+  const withFile = m.context.DriveApp.createFolder('車輛部'); withFile.createFile({ name: '既有.docx', bytes: [1] });
+  assert.equal(m.api('shareCollaborationFolder', { folderId: withFile.id }).error.code, 'FOLDER_NOT_EMPTY');
+  const withFolder = m.context.DriveApp.createFolder('車輛部'); m.context.DriveApp.createFolder('子資料夾').moveTo(withFolder);
+  assert.equal(m.api('shareCollaborationFolder', { folderId: withFolder.id }).error.code, 'FOLDER_NOT_EMPTY');
+  for (const f of [wrong, trash, withFile, withFolder]) { assert.equal(f.sharing, 'PRIVATE'); assert.equal(f.shareCalls, 0); }
+  assert.equal(m.properties.has('COLLABORATION_FOLDER_ID'), false);
+});
+
+test('collaboration setup verifies sharing readback and never silently reopens an owner-restricted folder', () => {
+  const m = mock(); const failed = m.context.DriveApp.createFolder('車輛部');
+  failed.setSharing = function () { this.shareCalls++; return this; };
+  assert.equal(m.api('shareCollaborationFolder', { folderId: failed.id }).error.code, 'SHARING_VERIFY_FAILED');
+  assert.equal(m.properties.has('COLLABORATION_FOLDER_ID'), false);
+  assert.equal(m.api('shareCollaborationFolder', { folderId: failed.id }).error.code, 'FOLDER_SHARING_CHANGED');
+  assert.equal(failed.shareCalls, 1);
+  const second = mock();
+  const folder = second.context.DriveApp.createFolder('車輛部'); second.okay('shareCollaborationFolder', { folderId: folder.id });
+  folder.createFile({ name: '私人文件.docx', bytes: [1] }); folder.sharing = 'PRIVATE'; folder.permission = 'NONE';
+  assert.equal(second.api('shareCollaborationFolder', { folderId: folder.id }).error.code, 'FOLDER_SHARING_CHANGED');
+  assert.equal(folder.sharing, 'PRIVATE'); assert.equal(folder.shareCalls, 1);
+});
+
+test('a failed setup property write cannot cause a later retry to reopen owner-restricted sharing', () => {
+  const m = mock(); const folder = m.context.DriveApp.createFolder('車輛部');
+  const props = m.context.PropertiesService.getScriptProperties(); const originalSet = props.setProperty;
+  props.setProperty = (key, value) => {
+    if (key === 'COLLABORATION_FOLDER_ID') throw new Error('simulated property storage failure after sharing');
+    return originalSet(key, value);
+  };
+  assert.equal(m.api('shareCollaborationFolder', { folderId: folder.id }).error.code, 'SERVICE_ERROR');
+  assert.equal(folder.sharing, 'ANYONE_WITH_LINK'); assert.equal(folder.shareCalls, 1);
+  assert.equal(m.properties.get('COLLABORATION_FOLDER_ATTEMPT_ID'), folder.id);
+  assert.equal(m.properties.has('COLLABORATION_FOLDER_ID'), false);
+  props.setProperty = originalSet; folder.sharing = 'PRIVATE'; folder.permission = 'NONE';
+  assert.equal(m.api('shareCollaborationFolder', { folderId: folder.id }).error.code, 'FOLDER_SHARING_CHANGED');
+  assert.equal(folder.sharing, 'PRIVATE'); assert.equal(folder.shareCalls, 1);
+
+  const fresh = mock(); const freshFolder = fresh.context.DriveApp.createFolder('車輛部');
+  const freshProps = fresh.context.PropertiesService.getScriptProperties(); const freshSet = freshProps.setProperty;
+  freshProps.setProperty = (key, value) => {
+    if (key === 'COLLABORATION_FOLDER_ATTEMPT_ID') throw new Error('simulated property storage failure before sharing');
+    return freshSet(key, value);
+  };
+  assert.equal(fresh.api('shareCollaborationFolder', { folderId: freshFolder.id }).error.code, 'SERVICE_ERROR');
+  assert.equal(freshFolder.sharing, 'PRIVATE'); assert.equal(freshFolder.shareCalls, 0);
 });
 }

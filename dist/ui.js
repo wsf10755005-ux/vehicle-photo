@@ -3,7 +3,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const subscribers = new Map();
-  const state = { vehicles: [], items: [], queue: [], vehicleId: '', renderedVehicleId: '', itemId: '', phase: '前', repairPhase: '前', ready: false, busy: false, busyMessage: '', connection: 'offline', demo: false, activeOption: -1, shownVehicles: [], previewUrl: null, previewToken: 0, registration: null, updateRequested: false };
+  const state = { vehicles: [], items: [], queue: [], vehicleId: '', renderedVehicleId: '', itemId: '', phase: '前', repairPhase: '前', ready: false, busy: false, busyMessage: '', connection: 'offline', demo: false, documentsOnly: false, sharedFolderUrl: '', activeOption: -1, shownVehicles: [], previewUrl: null, previewToken: 0, registration: null, updateRequested: false };
   const phases = { '前': '維修前', '中': '維修中', '後': '維修後', '車頭': '車頭照片' };
   const phaseAliases = { before: '前', during: '中', after: '後', front: '車頭', '維修前': '前', '維修中': '中', '維修後': '後' };
   const normalisePhase = phase => phases[phase] ? phase : (phaseAliases[phase] || '前');
@@ -49,16 +49,22 @@
     $('submit-batch').disabled = !active || !state.itemId || !state.queue.length;
     $('submit-batch').textContent = state.busy ? (state.busyMessage || '處理中…') : '完成這批';
     $('settings-save').disabled = state.busy;
-    const cannotImport = state.busy || !state.ready || !isAdmin;
+    const cannotImport = state.busy || !state.ready;
     $('import-input').disabled = cannotImport;
     $('import-label').setAttribute('aria-disabled', String(cannotImport));
-    $('import-section').hidden = !isAdmin || !state.ready;
-    $('settings-form').hidden = state.ready && !isAdmin;
-    $('member-link-section').hidden = !canInvite;
+    $('import-section').hidden = !state.ready;
+    $('workspace-actions').hidden = !state.ready;
+    $('import-word-button').disabled = cannotImport;
+    $('shared-folder-link').hidden = !state.ready || state.demo || state.connection !== 'connected' || !state.sharedFolderUrl;
+    $('settings-form').hidden = state.documentsOnly || !isAdmin;
+    $('member-link-section').hidden = state.documentsOnly || !canInvite;
+    $('photo-settings-section').hidden = state.documentsOnly;
+    document.querySelector('.install-note').hidden = state.documentsOnly;
     $('member-link-name').disabled = state.busy || !canInvite;
     $('create-member-link').disabled = state.busy || !canInvite;
-    $('settings-title').textContent = state.ready ? (isAdmin ? '管理員設定與文件' : '照片設定') : '管理員登入';
-    document.querySelectorAll('.settings-entry').forEach(button => { button.textContent = state.ready ? (isAdmin ? '設定／匯入文件' : '照片設定') : '管理員登入'; });
+    $('settings-dialog').dataset.view = state.documentsOnly ? 'documents' : 'settings';
+    $('settings-title').textContent = state.documentsOnly ? '匯入 Word' : state.ready ? (isAdmin ? '管理員設定與文件' : '文件與照片設定') : '工作區設定';
+    document.querySelectorAll('.settings-entry').forEach(button => { button.hidden = !state.ready; button.textContent = isAdmin ? '設定／匯入文件' : '文件與照片設定'; });
     $('demo-button').disabled = state.busy;
     $('settings-demo-button').disabled = state.busy;
     ['backend-url', 'access-key', 'remember-key', 'operator-name', 'brighten-photos'].forEach(id => { $(id).disabled = state.busy; });
@@ -285,6 +291,23 @@
     }
   }
   function setReady(ready) { state.ready = Boolean(ready); syncControls(); }
+  function setSharedFolder(url) {
+    state.sharedFolderUrl = '';
+    $('shared-folder-link').removeAttribute('href');
+    if (typeof url === 'string' && url.trim()) {
+      try {
+        const parsed = new URL(url.trim());
+        const query = Array.from(parsed.searchParams.entries());
+        const validQuery = query.length === 0 || query.length === 1 && query[0][0] === 'resourcekey' && /^[A-Za-z0-9_-]+$/.test(query[0][1]);
+        if (parsed.origin === 'https://drive.google.com' && !parsed.username && !parsed.password && /^\/drive\/folders\/[A-Za-z0-9_-]+$/.test(parsed.pathname) && !parsed.hash && validQuery) {
+          state.sharedFolderUrl = parsed.href;
+          $('shared-folder-link').href = parsed.href;
+        }
+      } catch (_) { }
+    }
+    syncControls();
+    return Boolean(state.sharedFolderUrl);
+  }
   function setRole(role, options = {}) {
     document.documentElement.dataset.role = ['admin', 'member'].includes(role) ? role : 'guest';
     state.demo = Boolean(options.demo);
@@ -302,10 +325,10 @@
     const welcome = $('connection-welcome');
     const connecting = value === 'connecting';
     const failed = value === 'error';
-    $('welcome-title').textContent = connecting ? '正在進入共用工作區…' : failed ? '連線暫時未完成' : '請使用管理員提供的同事專用連結';
-    welcome.querySelector('p').textContent = connecting ? '正在讀取車輛與維修項目，請稍候。' : failed ? '請按下方「重試」，再次進入工作區。' : '開啟專用連結就能進入共用資料，不用填寫網址或金鑰。';
-    welcome.querySelector('[data-open-settings]').hidden = connecting || failed;
-    welcome.querySelector('.button-row').hidden = connecting || failed;
+    $('welcome-title').textContent = connecting ? '正在進入共用工作區…' : failed ? '連線暫時未完成' : '請從共用工作區連結開啟';
+    welcome.querySelector('p').textContent = connecting ? '正在讀取車輛與維修項目，請稍候。' : failed ? '請按下方「重試」，再次進入工作區。' : '開啟共用工作區連結，就能匯入文件、選車與整理照片。';
+    welcome.querySelector('[data-open-settings]').hidden = true;
+    welcome.querySelector('.button-row').hidden = true;
     welcome.setAttribute('aria-busy', String(connecting));
     welcome.hidden = ['connected', 'demo'].includes(value);
     $('demo-notice').hidden = value !== 'demo';
@@ -329,6 +352,12 @@
     document.body.classList.add('modal-open');
   }
   function closeDialog(id) { $(id)?.close(); }
+  function openSettings(options = {}) {
+    state.documentsOnly = Boolean(options.documentsOnly);
+    syncControls();
+    openDialog('settings-dialog');
+  }
+  function openDocuments() { if (state.ready && !state.busy) openSettings({documentsOnly: true}); }
   function showMemberLink(url) {
     const parsed = new URL(url, location.href);
     if (document.documentElement.dataset.role !== 'admin' || state.demo || state.connection !== 'connected') throw new Error('請先以管理員連上共用資料。');
@@ -471,7 +500,8 @@
   $('submit-batch').addEventListener('click', () => { if (!$('submit-batch').disabled) emit('submit-batch', getSelection()); });
   $('preview-button').addEventListener('click', () => { setPreviewLoading(); emit('preview', { vehicleId: state.vehicleId }); });
   $('audit-button').addEventListener('click', () => { $('audit-content').replaceChildren(node('p', 'empty-panel', '正在檢查照片…')); openDialog('audit-dialog'); emit('audit', { vehicleId: state.vehicleId }); });
-  document.querySelectorAll('[data-open-settings]').forEach(button => button.addEventListener('click', () => openDialog('settings-dialog')));
+  document.querySelectorAll('[data-open-settings]').forEach(button => button.addEventListener('click', () => openSettings()));
+  $('import-word-button').addEventListener('click', openDocuments);
   document.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => closeDialog(button.dataset.closeDialog)));
   document.querySelectorAll('dialog').forEach(dialog => {
     dialog.addEventListener('close', () => {
@@ -532,6 +562,6 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (state.updateRequested) location.reload(); });
   }
 
-  window.VehiclePhotoUI = { on, renderVehicles, renderVehicle, renderItems, renderQueue, setBusy, setProgress, showMessage, renderAudit, showPreview, clearPreview, setPreviewLoading, showMemberLink, setRole, setConnection, setReady, setSettings, getSettings, setSelection, getSelection, openSettings: () => openDialog('settings-dialog'), closeSettings: () => closeDialog('settings-dialog'), closeDialog, setImportStatus: text => { $('import-status').textContent = text || ''; }, dispose: clearPreview };
+  window.VehiclePhotoUI = { on, renderVehicles, renderVehicle, renderItems, renderQueue, setBusy, setProgress, showMessage, renderAudit, showPreview, clearPreview, setPreviewLoading, showMemberLink, setSharedFolder, setRole, setConnection, setReady, setSettings, getSettings, setSelection, getSelection, openSettings, openDocuments, closeSettings: () => closeDialog('settings-dialog'), closeDialog, setImportStatus: text => { $('import-status').textContent = text || ''; }, dispose: clearPreview };
   syncControls();
 })();

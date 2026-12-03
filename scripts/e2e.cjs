@@ -89,6 +89,8 @@ async function selectCar(page, carId) {
     await context.close();
 
     const mock = createMock(); const endpoint = 'https://script.google.com/macros/s/LOCAL_TEST/exec';
+    const sharedFolderFixture='https://drive.google.com/drive/folders/SYNTHETIC_FOLDER_123';
+    mock.properties.set('COLLABORATION_FOLDER_URL',sharedFolderFixture);
     const cloud = await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
     await cloud.route('**/config.js*',route=>route.fulfill({contentType:'text/javascript',body:'window.VehiclePhotoConfig=Object.freeze({backendUrl:'+JSON.stringify(endpoint)+'});'}));
     const cp = await cloud.newPage(); cp.on('pageerror', error => errors.push(error.message)); cp.on('dialog', dialog => dialog.accept());
@@ -128,6 +130,8 @@ async function selectCar(page, carId) {
     const ip=await invited.newPage(); ip.on('pageerror',error=>errors.push(error.message));
     await ip.goto(inviteUrl); await idle(ip);
     assert.equal((await state(ip)).mode,'cloud'); assert.equal((await state(ip)).carId,'00001');
+    assert.equal(await ip.locator('#shared-folder-link').isVisible(),true);
+    assert.equal(await ip.locator('#shared-folder-link').getAttribute('href'),sharedFolderFixture);
     assert.equal(new URL(ip.url()).hash,'');
     assert.equal(await ip.locator('#settings-form').isVisible(),false);
     assert.equal(await ip.locator('#member-link-section').isVisible(),false);
@@ -166,8 +170,20 @@ async function selectCar(page, carId) {
     await second.goto(base); await idle(second); await connect(second,endpoint,mock.member);
     assert.equal((await state(second)).carId,'00001');
     assert.match(await second.locator('#item-select').textContent(), /前 2/);
-    assert.equal(await second.locator('#import-input').isDisabled(),true);
-    passed('another member sees committed photos and cannot import templates');
+    assert.equal(await second.locator('#import-input').isDisabled(),false);
+    const memberFixture=await second.evaluate(async b64=>{
+      const zip=await JSZip.loadAsync(VehiclePhotoData.fromBase64(b64));
+      zip.file('word/document.xml',(await zip.file('word/document.xml').async('string')).replaceAll('00001','00003'));
+      return zip.generateAsync({type:'base64'});
+    },fixture);
+    await second.locator('#import-word-button').click();
+    assert.equal(await second.locator('#settings-form').isVisible(),false);
+    await second.locator('#import-input').setInputFiles({name:'00003.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from(memberFixture,'base64')});
+    await idle(second);
+    assert.equal((await state(second)).carId,'00003',await second.locator('#message-text').textContent());
+    assert.equal(mock.okay('getVehicle',{carId:'00003'}).photos.length,0);
+    await second.locator('[data-close-dialog="settings-dialog"]').click();
+    passed('any member with the shared link can import a Word and create vehicle rows without entering settings');
     await queue(cp,[c],1);
     const inspection = await cp.evaluate(async b64 => VehicleWordEngine.inspectTemplate(VehiclePhotoData.fromBase64(b64),'00001.docx'),fixture);
     // A changed ZIP comment is sufficient to create a new template version while keeping it valid.

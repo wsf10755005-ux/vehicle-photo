@@ -33,14 +33,16 @@
 
   <main id="main" class="app-main">
     <section class="welcome-card" id="connection-welcome" aria-labelledby="welcome-title">
-      <h2 id="welcome-title">請使用管理員提供的同事專用連結</h2>
-      <p>開啟專用連結就能進入共用資料，不用填寫網址或金鑰。</p>
-      <div class="button-row"><button class="button button-outline" type="button" data-open-settings>管理員登入</button><button class="button button-primary" type="button" id="demo-button" hidden>體驗示範</button></div>
+      <h2 id="welcome-title">請從共用工作區連結開啟</h2>
+      <p>開啟共用工作區連結，就能匯入文件、選車與整理照片。</p>
+      <div class="button-row" hidden><button class="button button-outline" type="button" data-open-settings hidden>工作區設定</button><button class="button button-primary" type="button" id="demo-button" hidden>體驗示範</button></div>
     </section>
 
     <div class="demo-notice" id="demo-notice" hidden><strong>目前為示範模式</strong><span>資料只在此裝置體驗，不會上傳到雲端。</span></div>
     <div class="update-notice" id="update-notice" hidden><span>有新版本可用。</span><button type="button" class="text-button" id="update-button">更新版本</button></div>
     <div id="message" class="message" role="status" aria-live="polite" hidden><span id="message-text"></span><button type="button" class="text-button" id="retry-button" hidden>重試</button><button type="button" class="icon-button message-close" id="message-close" aria-label="關閉提示">×</button></div>
+
+    <section class="workspace-actions" id="workspace-actions" aria-label="共用文件" hidden><div class="workspace-action-buttons"><button class="button button-primary full-width" id="import-word-button" type="button" disabled>匯入 Word</button><a class="button button-outline full-width" id="shared-folder-link" target="_blank" rel="noopener noreferrer" hidden>雲端車輛部</a></div><p class="field-hint">匯入已填好的照片證明文件，建立車號與維修項目。</p></section>
 
     <section class="panel vehicle-panel" aria-labelledby="vehicle-heading">
       <div class="section-heading"><h2 id="vehicle-heading">選擇車號</h2><span class="field-hint" id="vehicle-count"></span></div>
@@ -92,11 +94,11 @@
     </section>
 
     <nav class="document-actions" aria-label="文件操作"><button class="button button-outline" id="preview-button" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>預覽文件</button><button class="button button-outline" id="audit-button" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 2 2 4-4M13 7h7M4 15l2 2 4-4M13 15h7"/></svg>缺照檢查</button></nav>
-    <footer class="app-footer"><button class="text-button settings-entry" type="button" data-open-settings>管理員登入</button><p>照片依車號與維修項目整理</p></footer>
+    <footer class="app-footer"><button class="text-button settings-entry" type="button" data-open-settings hidden>文件與照片設定</button><p>照片依車號與維修項目整理</p></footer>
   </main>
 
   <dialog id="settings-dialog" class="drawer" aria-labelledby="settings-title">
-    <div class="dialog-header"><h2 id="settings-title">管理員登入</h2><button type="button" class="icon-button" data-close-dialog="settings-dialog" aria-label="關閉設定">×</button></div>
+    <div class="dialog-header"><h2 id="settings-title">工作區設定</h2><button type="button" class="icon-button" data-close-dialog="settings-dialog" aria-label="關閉設定">×</button></div>
     <div class="drawer-content">
       <form id="settings-form">
         <h3>管理員連線設定</h3><p class="field-hint">這裡只供管理員設定。同事直接開啟專用連結即可使用。</p>
@@ -109,7 +111,7 @@
       </form>
       <section class="settings-section" id="member-link-section" aria-labelledby="member-link-heading" hidden><h3 id="member-link-heading">同事專用連結</h3><p class="field-hint">建立連結後，私下傳給同事。他們開啟連結就能選車、整理照片，不用填寫連線設定。</p><div class="field-group"><label for="member-link-name">連結名稱 <span class="optional-label">（選填）</span></label><input id="member-link-name" type="text" value="同事" placeholder="例如：維修一班" maxlength="80" autocomplete="off"></div><button id="create-member-link" class="button button-primary full-width" type="button" disabled>建立同事連結</button></section>
       <section class="settings-section" id="import-section" aria-labelledby="import-heading" hidden><h3 id="import-heading">匯入已填好的 Word</h3><p class="field-hint">可一次選取多份 .docx；檔名作為車號，每列維修項目會分別整理照片。</p><input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple id="import-input" class="sr-only file-input"><label for="import-input" class="button button-outline full-width file-button" id="import-label">選取 Word 文件</label><p id="import-status" class="field-hint" role="status"></p></section>
-      <section class="settings-section" aria-labelledby="photo-settings-heading"><h3 id="photo-settings-heading">照片處理</h3><p class="field-hint">照片會先縮圖壓縮，減少手機上傳時間。</p><label class="checkbox-label"><input type="checkbox" id="brighten-photos" form="settings-form" name="brighten"><span>上傳前稍微提亮（+10%）</span></label><p class="field-hint">只套用在新加入的照片。</p></section>
+      <section class="settings-section" id="photo-settings-section" aria-labelledby="photo-settings-heading"><h3 id="photo-settings-heading">照片處理</h3><p class="field-hint">照片會先縮圖壓縮，減少手機上傳時間。</p><label class="checkbox-label"><input type="checkbox" id="brighten-photos" form="settings-form" name="brighten"><span>上傳前稍微提亮（+10%）</span></label><p class="field-hint">只套用在新加入的照片。</p></section>
       <section class="settings-section" hidden><button type="button" id="settings-demo-button" class="button button-outline full-width" hidden>體驗示範</button></section>
       <p class="install-note">加入主畫面：在手機瀏覽器選單選擇「加入主畫面」。iPhone 請在 Safari 的分享選單操作。</p>
     </div>

@@ -110,8 +110,11 @@ function doPost(e) {
     var p = req.payload || {};
     require_(typeof p === 'object' && !Array.isArray(p), 'BAD_INPUT', 'payload 格式錯誤。');
     var actions = {
-      ping: function () { return { userName: user.userName, role: user.role, mode: 'shared', apiVersion: VP.API_VERSION, limits: { photoBytes: VP.MAX_PHOTO_BYTES, docxBytes: VP.MAX_DOCX_BYTES, batchCount: VP.MAX_BATCH } }; },
+      ping: function () { return { userName: user.userName, role: user.role, mode: 'shared', apiVersion: VP.API_VERSION,
+        sharedFolderUrl: PropertiesService.getScriptProperties().getProperty('COLLABORATION_FOLDER_URL') || '',
+        limits: { photoBytes: VP.MAX_PHOTO_BYTES, docxBytes: VP.MAX_DOCX_BYTES, batchCount: VP.MAX_BATCH } }; },
       provisionMember: function () { return provisionMember_(p, user); },
+      shareCollaborationFolder: function () { return shareCollaborationFolder_(p, user); },
       listVehicles: function () { return listVehicles_(); },
       importTemplate: function () { return importTemplate_(p, user); },
       getVehicle: function () { return getVehicle_(p); },
@@ -134,7 +137,7 @@ function doPost(e) {
 }
 
 function importTemplate_(p, user) {
-  require_(user.role === 'admin', 'FORBIDDEN', '只有管理員可以匯入或更新已預填的 Word。');
+  require_(user && (user.role === 'member' || user.role === 'admin'), 'FORBIDDEN', '請先透過有效的團隊連結連線，再匯入 Word。');
   var filename = filename_(p.filename, '.docx');
   var derivedCarId = carIdFromFilename_(filename);
   if (p.carId) require_(carId_(p.carId) === derivedCarId, 'CAR_ID_MISMATCH', '車號必須與 Word 檔名一致。');
@@ -498,6 +501,42 @@ function provisionMember_(p, user) {
     }
     registerMember_(p.memberKey, name, 'member');
     return { userName: name, role: 'member', memberHash: hash, alreadyExists: false };
+  });
+}
+
+/** Admin-only setup for the separate, explicitly selected Word collaboration folder.
+ * Never share the private application folder or spreadsheet. The first setup may
+ * publish only an EMPTY folder named exactly 車輛部. A completed setup is read-only
+ * on retries: it must not silently re-open a folder whose owner changed sharing.
+ */
+function shareCollaborationFolder_(p, user) {
+  require_(user.role === 'admin', 'FORBIDDEN', '只有管理員可以設定共用資料夾。');
+  var folderId = id_(p.folderId, 'folderId');
+  return withLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    require_(folderId !== props.getProperty('ROOT_FOLDER_ID') && folderId !== props.getProperty('DB_SHEET_ID'),
+      'PRIVATE_STORAGE_PROTECTED', '不得分享應用程式的私人資料夾或資料庫。');
+    var registeredId = props.getProperty('COLLABORATION_FOLDER_ID');
+    require_(!registeredId || registeredId === folderId, 'FOLDER_ALREADY_CONFIGURED', '已設定其他共用資料夾，請管理員先確認現有設定。');
+    var attemptedId = props.getProperty('COLLABORATION_FOLDER_ATTEMPT_ID');
+    require_(!attemptedId || attemptedId === folderId, 'FOLDER_ALREADY_CONFIGURED', '已有另一個資料夾的設定嘗試，請管理員先確認現有設定。');
+    var folder = DriveApp.getFolderById(folderId);
+    require_(!folder.isTrashed() && folder.getName() === '車輛部', 'INVALID_COLLABORATION_FOLDER', '請選擇未刪除且名稱恰為「車輛部」的專用資料夾。');
+    if (!registeredId && !attemptedId) {
+      require_(!folder.getFiles().hasNext() && !folder.getFolders().hasNext(), 'FOLDER_NOT_EMPTY', '首次設定只能使用沒有檔案或子資料夾的空白「車輛部」資料夾。');
+      // Persist BEFORE the permission side effect. If later property writes fail,
+      // a retry must not re-open access that the owner may have since restricted.
+      props.setProperty('COLLABORATION_FOLDER_ATTEMPT_ID', folderId);
+      folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.EDIT);
+    }
+    require_(folder.getSharingAccess() === DriveApp.Access.ANYONE_WITH_LINK && folder.getSharingPermission() === DriveApp.Permission.EDIT,
+      registeredId || attemptedId ? 'FOLDER_SHARING_CHANGED' : 'SHARING_VERIFY_FAILED',
+      registeredId || attemptedId ? '共用資料夾的權限已變更或前次設定未完成，請管理員確認；不會自動重新開放。' : '無法確認資料夾已開放連結編輯，請管理員檢查 Google 權限。');
+    var url = folder.getUrl();
+    require_(typeof url === 'string' && url.length > 0, 'SHARING_VERIFY_FAILED', '無法讀取共用資料夾網址。');
+    props.setProperty('COLLABORATION_FOLDER_ID', folderId);
+    props.setProperty('COLLABORATION_FOLDER_URL', url);
+    return { folderId: folderId, name: folder.getName(), url: url, access: 'anyone_with_link', role: 'writer' };
   });
 }
 

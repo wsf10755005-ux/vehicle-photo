@@ -143,12 +143,14 @@
     if (!await allowChange()) return;
     state.lastConnectionSettings = {...settings};
     state.connectionFailed = true;
+    if (UI.setSharedFolder) UI.setSharedFolder('');
     UI.setConnection('connecting', '正在連線共用工作區…');
     const api = new D.CloudApi(String(settings.backendUrl || appConfig.backendUrl || '').trim(), settings.accessKey.trim());
     let identity;
     try { identity = await api.call('ping'); }
     catch (error) { UI.setConnection('error'); throw error; }
     state.api = api; state.identity = identity; state.vehicle = null; state.template = null; state.photoCache.clear();
+    if (UI.setSharedFolder) UI.setSharedFolder(identity.sharedFolderUrl || '');
     state.brighten = !!settings.brighten;
     const config = {backendUrl: api.url, operatorName: settings.operatorName || '', brighten: state.brighten, rememberKey: !!settings.rememberKey};
     localStorage.setItem('vehicle-photo-settings', JSON.stringify(config));
@@ -158,13 +160,13 @@
     UI.setConnection('connected', '團隊共用 · ' + (identity.userName || identity.name || '已連線'));
     UI.setReady(true); renderVehicle(); await refreshVehicles(); UI.closeSettings();
     if (state.vehicles.length === 1) await loadVehicle(carId(state.vehicles[0]));
-    UI.showMessage(state.vehicles.length ? '已連上共用資料。先選車號；項目和階段可以在加完照片後再選。' : '共用資料庫目前沒有車輛。請管理員在設定中匯入已填好項目的 Word。', 'success');
+    UI.showMessage(state.vehicles.length ? '已連上共用資料。先選車號；項目和階段可以在加完照片後再選。' : '目前沒有車輛。請按「匯入 Word」加入已填好項目的文件。', 'success');
     setRole(identity.role || 'member');
     state.connectionFailed = false;
   }
   function setRole(role) {
     const input = document.querySelector('input[type="file"][accept*="docx"]');
-    if (input) input.disabled = role !== 'admin';
+    if (input) input.disabled = !['admin','member'].includes(role);
     document.documentElement.dataset.role = role;
     if (UI.setRole) UI.setRole(role, {demo: !!state.api?.demo});
   }
@@ -241,8 +243,7 @@
     UI.showMessage('待傳區共 ' + state.queue.length + ' 張。可以繼續加入，全部加入後再按「完成這批」。' + (duplicates ? ' 已略過' + duplicates + '張重複照片。' : ''), 'info');
   }
   async function importFiles(files) {
-    if (!state.api) throw new Error('請先連線共用資料庫，或進入本機示範。');
-    if (state.identity?.role !== 'admin') throw new Error('只有管理員可以匯入已預填的 Word。');
+    if (!state.api || !['admin','member'].includes(state.identity?.role)) throw new Error('請先從共用工作區連結開啟。');
     if (!await allowChange()) return;
     let imported = null;
     for (let index = 0; index < files.length; index++) {

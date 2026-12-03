@@ -1,12 +1,12 @@
 # 維修照片 Google Apps Script 後端設定
 
-此後端讓多人用手機共用維修照片。GitHub Pages 只放網頁程式；原始 Word、照片與資料庫放在管理員自己的私人 Google Drive。管理員匯入已預填 Word，成員依同一份 Word 的項目上傳照片，整批完成後才納入盤點。
+此後端讓多人用手機共用維修照片。GitHub Pages 只放網頁程式；原始 Word、照片與資料庫放在工作區擁有者的私人 Google Drive。任何有效共用連結使用者都可在主畫面按「匯入 Word」，建立車號與維修項目，再依項目上傳多張照片，整批完成後才納入盤點。
 
-**網站已發布，Google 後端已更新，管理員連線、車輛清單及建立一般成員連結已實測成功，目前為 0 輛車。** 正式手機跨裝置上傳、Word 預覽與缺照檢查可在匯入預填 Word 後驗收，沒有上傳公司 Word 或照片。
+**網站已發布，既有 Google 後端的管理員連線、車輛清單及建立一般成員連結已實測成功，目前為 0 輛車。** 本次調整為 `member`、`admin` 均可匯入 Word，需要管理員再將既有 Apps Script 部署新版本一次。正式手機照片操作可在匯入預填 Word 後驗收，沒有上傳公司 Word 或照片。
 
-同事不用填寫後端網址或金鑰，也沒有體驗示範入口。公開後端網址由 `dist/config.js` 提供；同事開啟管理員私下傳送的專用連結即可登入，此裝置會記住登入。
+同事不用填寫後端網址或金鑰，也沒有體驗示範入口。公開後端網址由 `dist/config.js` 提供；所有同事開啟同一個共用連結即可登入、匯入 Word 並整理照片，此裝置會記住登入。
 
-2026-12-03：後端模擬 16 項、Word 引擎瀏覽器測試 20 項、手機與共用 API 整合 16 項通過。這些測試不會取代更新正式部署後的照片操作驗收。
+2026-12-04：後端模擬 21 項、Word 引擎瀏覽器測試 20 項、手機與共用 API 整合 16 項通過。這些測試不會取代更新正式部署後的照片操作驗收。
 
 ## 費用與容量
 
@@ -22,17 +22,17 @@ Apps Script 有每日及同時執行配額，單次執行目前上限為 6 分�
 2. 用工作區擁有者的 Google 帳戶開啟 [Apps Script](https://script.google.com/) 的原專案，將原程式全選、貼上並儲存；不要新建第二套工作區。
 3. 保留指令碼屬性，包括 `ROOT_FOLDER_ID`、`DB_SHEET_ID`、`MEMBER_…`，以及原本的 Drive 資料夾、Sheets 和金鑰。這次不用重新執行 `setupWorkspace`。
 4. 選「部署 → 管理部署 → 編輯鉛筆」，版本選「新增版本」後部署。沿用原部署與 `/exec` 網址，執行身分維持「自己」，存取者維持「任何人（含未登入者）」。
-5. 開啟桌面另行保存的「管理員入口.html」，在管理頁填同事名稱，按「建立同事連結」，私下把網站產生的連結交給本人。這個按鈕使用新增的 `provisionMember` API；若回應不支援此動作，表示仍在執行舊部署版本。
-6. 同事開啟專用連結即可使用，不用輸入任何連線設定。依 `QA.md` 完成 Android Chrome 與 iPhone Safari 的照片操作驗收後再日常使用。
+5. 所有人沿用原本同一個共用連結，即可從主畫面按「匯入 Word」，不用每人建立連結或輸入連線設定。
+6. 依 `QA.md` 完成 Android Chrome 與 iPhone Safari 的匯入 Word、多張照片及文件操作驗收後再日常使用。
 
 這次更新不會重建資料庫或更換原金鑰。請勿手動改試算表欄名、排序或刪除資料列。
 
 ## 建立成員專用連結與撤銷
 
-每人建立獨立專用連結，才能記錄上傳者並單獨撤銷。連結內含本工具的登入憑證，**不是 Google 密碼**；同事不用手動複製金鑰，也不需知道管理員的 Google 密碼。
+大家使用同一個共用成員連結即可。個別成員連結是管理員可選功能，適合需要分開記錄與撤銷時使用，不是同事的使用前提。連結內含本工具的登入憑證，**不是 Google 密碼**。
 
 1. 管理員透過自己的私人入口登入，在管理頁按「建立同事連結」。前端使用 Web Crypto 產生隨機 32 位元組金鑰，再以 `provisionMember` 註冊；只有已驗證的 `admin` 可以呼叫。
-2. `provisionMember` 固定建立 `member`，只保存金鑰 SHA-256 雜湊，不回傳或記錄原始金鑰。一般成員可以查看共用資料、上傳並完成自己的批次，不能匯入 Word 或建立其他成員連結。
+2. `provisionMember` 固定建立 `member`，只保存金鑰 SHA-256 雜湊，不回傳或記錄原始金鑰。一般成員可以匯入或更新 Word、查看共用資料、上傳並完成自己的批次；只有建立其他成員連結仍限 `admin`。
 3. 管理員私下交付網站產生的 `#join=…` 專用連結。前端進入頁面時立即清除 fragment，再連線並在此裝置記住登入；換裝置或清除網站資料後，重新開啟自己的原連結即可。
 4. 撤銷時，在 Apps Script 執行 `listMemberHashes` 找出該人的 `memberHash`，把雜湊填入 `REVOKE_MEMBER_HASH`，再執行 `revokeMemberKey`。撤銷立即生效，不需重新部署；原連結及裝置儲存的憑證均無法再通過驗證，已完成照片保留。
 
@@ -85,7 +85,7 @@ async function callApi(endpoint, accessKey, action, payload = {}) {
 | `ping` | `{}` | `userName, role, mode, apiVersion, limits` |
 | `provisionMember` | `{name,memberKey}` | `{userName,role:'member',memberHash,alreadyExists}`；僅 admin，固定建立一般成員，不回傳原始金鑰 |
 | `listVehicles` | `{}` | `{vehicles:[{carId,version,templateVersion,filename,itemCount,updatedAt}]}` |
-| `importTemplate` | `{carId,filename,docxBase64,inspection}` | 最新 `getVehicle` 資料，另含 `importedVersion,alreadyExists`；僅 admin |
+| `importTemplate` | `{carId,filename,docxBase64,inspection}` | 最新 `getVehicle` 資料，另含 `importedVersion,alreadyExists`；member、admin 均可呼叫 |
 | `getVehicle` | `{carId,version?}` | `carId,version,templateVersion,filename,inspection,items,photos,counts`；未指定版本取最新 |
 | `getTemplate` | `{carId,version?}` | `filename,mime,sha256,docxBase64`；一次只回一份 Word |
 | `beginBatch` | `{carId,version,itemId,stage,count,batchId}` | `batchId,state,committed,expectedCount,uploadedCount,photos` |
@@ -136,7 +136,7 @@ await callApi(url, key, 'commitBatch', { batchId });
 
 試算表含 `Cars`、`Templates`、`Items`、`Batches`、`Photos` 五張表。原始 Word、照片只存 Drive。`Cars` 是索引，最新版本以 `Templates.state=READY` 的最高版本為準。
 
-相同車號且 Word 原始位元組 SHA256 相同時沿用既有範本；不同位元組建立新版本，所有照片按車號、版本、項目及階段隔離。重匯入較舊且已有的 Word 不會把最新版本退回；回傳的 `importedVersion` 可能較舊，介面仍取得最新車輛資料。後端信任 admin 提交的 Word 解析結果，不在 Apps Script 再次解壓驗證項目；實際 Word 列定位由前端解析器驗收。
+相同車號且 Word 原始位元組 SHA256 相同時沿用既有範本；不同位元組建立新版本，所有照片按車號、版本、項目及階段隔離。重匯入較舊且已有的 Word 不會把最新版本退回；回傳的 `importedVersion` 可能較舊，介面仍取得最新車輛資料。後端保存已登入使用者提交的 Word 解析結果，不在 Apps Script 再次解壓驗證項目；實際 Word 列定位由前端解析器驗收。
 
 照片先保留 `UPLOADING` 記錄，Drive 寫入完成且上傳 token 相符後轉 `READY`；整批達到原先照片數量才轉 `COMMITTED`。只有 COMMITTED 批次的 READY 照片可見，未完成的照片不會減少缺漏數。metadata 更新有 Script Lock，慢速照片寫入在鎖外進行；過期的保留可由相同 photoId 接替，未被 metadata 引用的競爭重複檔案只會清理該次執行自己建立的檔案。
 
