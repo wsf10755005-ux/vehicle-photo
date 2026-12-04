@@ -110,12 +110,14 @@ function doPost(e) {
     var user = authenticate_(req.accessKey);
     require_(req.workspace === undefined || req.workspace === '' || req.workspace === 'proof' || req.workspace === 'repair', 'BAD_WORKSPACE', '工作區不正確。');
     VP_WORKSPACE = req.workspace === 'repair' ? 'REPAIR_' : '';
+    var selectedWorkspace = VP_WORKSPACE ? 'repair' : 'proof';
+    require_(user.role === 'admin' || user.workspace === selectedWorkspace, 'WORKSPACE_FORBIDDEN', '這個連結屬於另一個部門，請使用本部門的專用連結。');
     if (VP_WORKSPACE) ensureRepairWorkspace_();
     var action = text_(req.action, 'action', 40);
     var p = req.payload || {};
     require_(typeof p === 'object' && !Array.isArray(p), 'BAD_INPUT', 'payload 格式錯誤。');
     var actions = {
-      ping: function () { return { userName: user.userName, role: user.role, mode: 'shared', apiVersion: VP.API_VERSION, workspace: VP_WORKSPACE ? 'repair' : 'proof', repairVersion: 1,
+      ping: function () { return { userName: user.userName, role: user.role, mode: 'shared', apiVersion: VP.API_VERSION, workspace: VP_WORKSPACE ? 'repair' : 'proof', repairVersion: 2, workspaceIsolationVersion: 1,
         sharedFolderUrl: VP_WORKSPACE ? '' : PropertiesService.getScriptProperties().getProperty('COLLABORATION_FOLDER_URL') || '',
         limits: { photoBytes: VP.MAX_PHOTO_BYTES, docxBytes: VP.MAX_DOCX_BYTES, batchCount: VP.MAX_BATCH } }; },
       provisionMember: function () { return provisionMember_(p, user); },
@@ -621,15 +623,16 @@ function authenticate_(key) {
   var member;
   try { member = JSON.parse(memberJson); } catch (ignored) { fail_('UNAUTHORIZED', '成員設定無效，請聯絡管理員。'); }
   require_(member && (member.role === 'admin' || member.role === 'member'), 'UNAUTHORIZED', '成員設定無效，請聯絡管理員。');
-  return { memberHash: hash, userName: member.name, role: member.role };
+  return { memberHash: hash, userName: member.name, role: member.role, workspace: member.workspace === 'repair' ? 'repair' : 'proof' };
 }
 
-function registerMember_(key, name, role) {
+function registerMember_(key, name, role, workspace) {
   require_(typeof key === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(key), 'BAD_INPUT', '請使用至少 32 字元的高熵金鑰。');
   var hash = sha256_(key);
   role = role || 'member';
   require_(role === 'admin' || role === 'member', 'BAD_INPUT', '成員角色只能是 admin 或 member。');
-  PropertiesService.getScriptProperties().setProperty('MEMBER_' + hash, JSON.stringify({ name: text_(name, 'userName', 80), role: role }));
+  require_(!workspace || workspace === 'proof' || workspace === 'repair', 'BAD_WORKSPACE', '部門不正確。');
+  PropertiesService.getScriptProperties().setProperty('MEMBER_' + hash, JSON.stringify({ name: text_(name, 'userName', 80), role: role, workspace: workspace || 'proof' }));
   return hash;
 }
 
@@ -643,17 +646,19 @@ function provisionMember_(p, user) {
   require_(typeof p.memberKey === 'string' && /^[a-f0-9]{64}$/i.test(p.memberKey), 'BAD_INPUT', '成員金鑰必須是隨機產生的 64 位十六進位字串。');
   require_(p.role === undefined || p.role === 'member', 'BAD_INPUT', '成員連結只能建立一般成員。');
   var hash = sha256_(p.memberKey);
+  var workspace = p.workspace || 'proof';
+  require_(workspace === 'proof' || workspace === 'repair', 'BAD_WORKSPACE', '部門不正確。');
   return withLock_(function () {
     var props = PropertiesService.getScriptProperties();
     var existingJson = props.getProperty('MEMBER_' + hash);
     if (existingJson !== null) {
       var existing;
       try { existing = JSON.parse(existingJson); } catch (ignored) { fail_('KEY_CONFLICT', '此成員金鑰已有設定，請使用新的隨機金鑰。'); }
-      require_(existing && existing.role === 'member' && existing.name === name, 'KEY_CONFLICT', '此成員金鑰已用於其他設定，請使用新的隨機金鑰。');
-      return { userName: existing.name, role: 'member', memberHash: hash, alreadyExists: true };
+      require_(existing && existing.role === 'member' && existing.name === name && (existing.workspace || 'proof') === workspace, 'KEY_CONFLICT', '此成員金鑰已用於其他設定，請使用新的隨機金鑰。');
+      return { userName: existing.name, role: 'member', workspace: workspace, memberHash: hash, alreadyExists: true };
     }
-    registerMember_(p.memberKey, name, 'member');
-    return { userName: name, role: 'member', memberHash: hash, alreadyExists: false };
+    registerMember_(p.memberKey, name, 'member', workspace);
+    return { userName: name, role: 'member', workspace: workspace, memberHash: hash, alreadyExists: false };
   });
 }
 

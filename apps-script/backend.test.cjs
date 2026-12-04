@@ -284,9 +284,9 @@ test('admin can provision a member invitation; same name/key retry is idempotent
   const m = mock(); const memberKey = 'ab19'.repeat(16); const count = m.properties.size;
   const created = m.okay('provisionMember', { name: ' 小華 ', memberKey });
   const hash = crypto.createHash('sha256').update(memberKey).digest('hex');
-  assert.deepEqual(created, { userName: '小華', role: 'member', memberHash: hash, alreadyExists: false });
+  assert.deepEqual(created, { userName: '小華', role: 'member', workspace: 'proof', memberHash: hash, alreadyExists: false });
   assert.equal(m.properties.size, count + 1);
-  assert.deepEqual(JSON.parse(m.properties.get('MEMBER_' + hash)), { name: '小華', role: 'member' });
+  assert.deepEqual(JSON.parse(m.properties.get('MEMBER_' + hash)), { name: '小華', role: 'member', workspace: 'proof' });
   const retried = m.okay('provisionMember', { name: '小華', memberKey });
   assert.deepEqual(retried, { ...created, alreadyExists: true });
   assert.equal(m.properties.size, count + 1);
