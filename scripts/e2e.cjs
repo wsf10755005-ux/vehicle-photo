@@ -94,12 +94,14 @@ async function selectCar(page, carId) {
     const cloud = await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
     await cloud.route('**/config.js*',route=>route.fulfill({contentType:'text/javascript',body:'window.VehiclePhotoConfig=Object.freeze({backendUrl:'+JSON.stringify(endpoint)+'});'}));
     const cp = await cloud.newPage(); cp.on('pageerror', error => errors.push(error.message)); cp.on('dialog', dialog => dialog.accept());
-    let lostUploadReply = true; let lostCommitReply = true;
+    let lostUploadReply = true; let lostCommitReply = true; let lostDeleteReply = true; let lostRestoreReply = true;
     await cloud.route(endpoint, async route => {
       const request = JSON.parse(route.request().postData());
       const result = mock.api(request.action, request.payload, request.accessKey);
       if (result.ok && request.action === 'uploadPhoto' && lostUploadReply) { lostUploadReply = false; return route.abort('failed'); }
       if (result.ok && request.action === 'commitBatch' && lostCommitReply) { lostCommitReply = false; return route.abort('failed'); }
+      if (result.ok && request.action === 'deleteVehicle' && lostDeleteReply) { lostDeleteReply = false; return route.abort('failed'); }
+      if (result.ok && request.action === 'restoreVehicle' && lostRestoreReply) { lostRestoreReply = false; return route.abort('failed'); }
       return route.fulfill({status:200, headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'}, body:JSON.stringify(result)});
     });
     await cp.goto(base + '#admin=' + mock.admin); await idle(cp);
@@ -216,6 +218,37 @@ async function selectCar(page, carId) {
     await cp.reload(); await idle(cp); await selectCar(cp,'00001');
     assert.equal((await state(cp)).queueCount,0);
     passed('a different member on the same browser cannot inherit another member pending draft');
+    const beforeTrash=mock.okay('getVehicle',{carId:'00001'});
+    cp.removeAllListeners('dialog'); cp.once('dialog',dialog=>dialog.dismiss());
+    await cp.locator('#delete-vehicle-button').click(); await idle(cp);
+    assert.equal((await state(cp)).carId,'00001');
+    assert.equal(mock.okay('listDeletedVehicles',{},mock.member).vehicles.length,0);
+    cp.on('dialog',dialog=>dialog.accept());
+    passed('canceling deletion leaves the selected vehicle and its photos intact');
+    await queue(cp,[b],1);
+    await cp.locator('#delete-vehicle-button').click(); await idle(cp);
+    assert.equal((await state(cp)).carId,''); assert.equal((await state(cp)).queueCount,0);
+    assert.equal(mock.api('getVehicle',{carId:'00001'},mock.member).error.code,'VEHICLE_DELETED');
+    assert.equal(mock.okay('listDeletedVehicles',{},mock.member).vehicles.length,1);
+    await cp.locator('#open-trash-button').click(); await idle(cp);
+    assert.equal(await cp.locator('#trash-dialog').evaluate(dialog=>dialog.open),true);
+    assert.equal(await cp.locator('.trash-restore').isEnabled(),true);
+    passed('whole-vehicle deletion clears the selected data and pending queue and survives a lost response without duplicate trash entries');
+    await cp.locator('.trash-restore').click(); await idle(cp);
+    assert.equal((await state(cp)).carId,'00001'); assert.equal((await state(cp)).queueCount,0);
+    assert.equal(mock.okay('getVehicle',{carId:'00001'}).photos.length,beforeTrash.photos.length);
+    assert.ok(mock.okay('getVehicle',{carId:'00001'}).editGeneration);
+    passed('restoring a deleted vehicle restores its uploaded photos and keeps old pending drafts out');
+    await cp.locator('#delete-vehicle-button').click(); await idle(cp);
+    await cp.locator('#import-word-button').click();
+    await cp.locator('#import-input').setInputFiles({name:'00001.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from(fixture,'base64')});
+    await idle(cp); await cp.locator('[data-close-dialog="settings-dialog"]').click();
+    assert.equal((await state(cp)).carId,'00001');
+    assert.equal(mock.okay('getVehicle',{carId:'00001'}).photos.length,0);
+    await cp.locator('#open-trash-button').click(); await idle(cp);
+    assert.equal(await cp.locator('.trash-restore:enabled').count(),0);
+    await cp.locator('[data-close-dialog="trash-dialog"]').click();
+    passed('reimporting the same Word after deletion starts clean and prevents trash restore from overwriting an active car');
     await cloud.close(); assert.deepEqual(errors,[]);
     passed('no unhandled browser errors');
     process.stdout.write(JSON.stringify({passed:report.length,realCloudTested:false,wordFilesWritten:0})+'\n');

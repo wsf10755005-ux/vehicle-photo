@@ -1,4 +1,4 @@
-/* VehicleWordEngine v1 — 保留原 DOCX ZIP、表格與預填文字，只填入已辨識的照片格。 */
+/* VehicleWordEngine v1.1 — 保留原 DOCX ZIP、表格與預填文字，只填入已辨識的照片格。 */
 (function (global) {
   'use strict';
 
@@ -13,6 +13,11 @@
     xmlns: 'http://www.w3.org/2000/xmlns/'
   });
   const STAGES = Object.freeze(['前', '中', '後']);
+  // 使用者指定的 Word 圖片尺寸；張數與原圖比例不改變這兩組尺寸。
+  const PHOTO_SIZES = Object.freeze({
+    head: Object.freeze({widthCm:5.32, heightCm:4.00}),
+    repair: Object.freeze({widthCm:5.50, heightCm:4.13})
+  });
   const LIMITS = Object.freeze({
     maxTemplateBytes: 30 * 1024 * 1024,
     maxUncompressedBytes: 128 * 1024 * 1024,
@@ -25,7 +30,6 @@
     maxImageDimension: 30000,
     maxContinuationRows: 1000,
     photosPerCell: 2,
-    maxHeightCm: 4.2,
     cellPaddingCm: 0.4
   });
   const DOC_PATH = 'word/document.xml';
@@ -289,15 +293,24 @@
       const widthNode = first(first(entry.cell, 'tcPr') || entry.cell, 'tcW');
       twips = wAttr(widthNode, 'type') === 'dxa' ? integer(wAttr(widthNode, 'w'), 0) : 0;
     }
-    if (!twips) { twips = 2835; warn(warnings, '部分照片格缺少固定欄寬，暫以 5 公分等比放入。'); }
-    const cm = twips * 2.54 / 1440 - LIMITS.cellPaddingCm;
-    if (cm <= 0) fail('CELL_TOO_NARROW', '照片格寬度不足 0.4 公分，請調整 Word 欄寬。');
-    return cm;
+    if (!twips) { warn(warnings, '部分照片格缺少固定欄寬，照片仍依指定尺寸放入，請確認 Word 版面。'); return null; }
+    const cellMargins = first(first(entry.cell, 'tcPr') || entry.cell, 'tcMar');
+    const tableMargins = first(first(table, 'tblPr') || table, 'tblCellMar');
+    const marginCm = (physical, logical) => {
+      for (const margins of [cellMargins, tableMargins]) {
+        if (!margins) continue;
+        const side = first(margins, logical) || first(margins, physical);
+        if (!side) continue;
+        if (wAttr(side, 'type') === 'nil') return 0;
+        if (!wAttr(side, 'type') || wAttr(side, 'type') === 'dxa') return Math.max(0, integer(wAttr(side, 'w'), 0)) * 2.54 / 1440;
+      }
+      return LIMITS.cellPaddingCm / 2;
+    };
+    return twips * 2.54 / 1440 - marginCm('left','start') - marginCm('right','end');
   }
-  function pictureParagraph(doc, photo, rid, drawingId, maxWidthCm, maxHeightCm) {
-    let widthCm = maxWidthCm, heightCm = widthCm * photo.height / photo.width;
-    if (heightCm > maxHeightCm) { heightCm = maxHeightCm; widthCm = heightCm * photo.width / photo.height; }
-    const cx = Math.max(1, Math.round(widthCm * 360000)), cy = Math.max(1, Math.round(heightCm * 360000));
+  function pictureParagraph(doc, photo, rid, drawingId) {
+    const size = photo.stage === '車頭' ? PHOTO_SIZES.head : PHOTO_SIZES.repair;
+    const cx = Math.round(size.widthCm * 360000), cy = Math.round(size.heightCm * 360000);
     const p = create(doc, 'w', 'p'), pPr = create(doc, 'w', 'pPr');
     const jc = create(doc, 'w', 'jc'); wSet(jc, 'val', 'left'); pPr.appendChild(jc);
     const spacing = create(doc, 'w', 'spacing'); wSet(spacing, 'before', 0); wSet(spacing, 'after', 0); wSet(spacing, 'line', 240); wSet(spacing, 'lineRule', 'auto'); pPr.appendChild(spacing); p.appendChild(pPr);
@@ -350,8 +363,7 @@
     if (canonical.items.some(item => !used.has(item.id))) fail('ITEM_MAPPING_INCOMPLETE', 'Word 中已填寫的維修項目不可從匯入清單省略。');
     const checkedPhotos = validatePhotos(photos, used, canonical.headSlots);
     if (!checkedPhotos.length) fail('NO_PHOTOS', '請至少加入一張已分配項目與階段的照片。');
-    const maxHeightCm = options.maxHeightCm === undefined ? LIMITS.maxHeightCm : Number(options.maxHeightCm);
-    if (!(maxHeightCm > 0 && maxHeightCm <= LIMITS.maxHeightCm)) fail('INVALID_OPTIONS', '照片最高不得超過 4.2 公分。');
+    if (options.maxHeightCm !== undefined) fail('INVALID_OPTIONS', '照片尺寸已固定，請移除 maxHeightCm 設定。');
     const tables = elements(doc, NS.w, 'tbl');
     const rowsByTable = tables.map(t => children(t, 'tr'));
     const relations = zip.file(REL_PATH) ? parseXml(await zip.file(REL_PATH).async('string'), REL_PATH) : parseXml('<Relationships xmlns="' + NS.rel + '"/>', REL_PATH);
@@ -365,13 +377,15 @@
     function putPhotos(cell, list, widthCm) {
       clearCell(cell);
       for (const photo of list) {
+        const size = photo.stage === '車頭' ? PHOTO_SIZES.head : PHOTO_SIZES.repair;
+        if (widthCm !== null && widthCm + 0.005 < size.widthCm) warn(warnings, (photo.stage === '車頭' ? '車頭' : '維修') + '照片格可用寬度小於 ' + size.widthCm + ' 公分；仍使用指定照片尺寸，請確認 Word 欄寬。');
         const ext = photo.mime === 'image/png' ? 'png' : 'jpg';
         let path; do { path = 'word/media/vpe_' + String(nextMedia++).padStart(6, '0') + '.' + ext; } while (zip.file(path));
         let rid; do { rid = 'rIdVPE' + nextRid++; } while (relationIds.has(rid)); relationIds.add(rid);
         zip.file(path, photo.data);
         const rel = relations.createElementNS(NS.rel, 'Relationship'); rel.setAttribute('Id', rid); rel.setAttribute('Type', NS.r + '/image'); rel.setAttribute('Target', path.slice(5)); relations.documentElement.appendChild(rel);
         addContentType(types, ext, photo.mime);
-        cell.appendChild(pictureParagraph(doc, photo, rid, drawingId++, widthCm, maxHeightCm));
+        cell.appendChild(pictureParagraph(doc, photo, rid, drawingId++));
         photoCount++;
       }
       if (!list.length) cell.appendChild(blankParagraph(doc));
@@ -422,5 +436,5 @@
     return {blob, warnings, photoCount};
   }
 
-  global.VehicleWordEngine = Object.freeze({version:'1.0.0', inspectTemplate, fillTemplate, limits:LIMITS, WordEngineError});
+  global.VehicleWordEngine = Object.freeze({version:'1.1.0', inspectTemplate, fillTemplate, limits:LIMITS, photoSizes:PHOTO_SIZES, WordEngineError});
 })(typeof window !== 'undefined' ? window : globalThis);

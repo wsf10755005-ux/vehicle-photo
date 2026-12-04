@@ -39,6 +39,7 @@
     const active = hasVehicle && state.ready && !state.busy;
     const isAdmin = document.documentElement.dataset.role === 'admin';
     const canInvite = state.ready && isAdmin && !state.demo && state.connection === 'connected';
+    const sharedReady = state.ready && !state.demo && state.connection === 'connected';
     $('vehicle-search').disabled = !state.ready || !state.vehicles.length || state.busy;
     $('item-select').disabled = !active;
     $('phase-fieldset').disabled = !active || state.itemId === '__vehicle__';
@@ -56,6 +57,11 @@
     $('workspace-actions').hidden = !state.ready;
     $('import-word-button').disabled = cannotImport;
     $('shared-folder-link').hidden = !state.ready || state.demo || state.connection !== 'connected' || !state.sharedFolderUrl;
+    $('open-trash-button').hidden = !sharedReady;
+    $('open-trash-button').disabled = !sharedReady || state.busy;
+    $('vehicle-actions').hidden = !sharedReady || !hasVehicle;
+    $('delete-vehicle-button').disabled = !sharedReady || !hasVehicle || state.busy;
+    document.querySelectorAll('.trash-restore').forEach(button => { button.disabled = !sharedReady || state.busy || button.dataset.canRestore !== 'true'; });
     $('settings-form').hidden = state.documentsOnly || !isAdmin;
     $('member-link-section').hidden = state.documentsOnly || !canInvite;
     $('photo-settings-section').hidden = state.documentsOnly;
@@ -448,6 +454,42 @@
     openDialog('audit-dialog');
   }
 
+  function renderTrash(data = {}) {
+    const content = $('trash-content');
+    const vehicles = Array.isArray(data.vehicles) ? data.vehicles : [];
+    content.replaceChildren(node('p', 'trash-explanation field-hint', '這裡保留整台車的維修項目，以及維修前、中、後和車頭照片，可一起復原。'));
+    if (!vehicles.length) {
+      content.append(node('p', 'empty-panel', '回收桶是空的'));
+    } else {
+      const list = node('div', 'trash-list');
+      vehicles.forEach(vehicle => {
+        const trashId = String(vehicle.trashId || '');
+        const carId = String(vehicle.carId || '');
+        const canRestore = vehicle.canRestore !== false && Boolean(trashId && carId);
+        const card = node('article', 'trash-card');
+        const details = node('div', 'trash-details');
+        details.append(node('strong', 'trash-car-id', carId || '未命名車輛'));
+        if (vehicle.filename) details.append(node('span', 'trash-filename', vehicle.filename));
+        if (vehicle.version !== undefined && vehicle.version !== null && vehicle.version !== '') details.append(node('span', 'trash-meta', '版本 ' + String(vehicle.version)));
+        if (vehicle.deletedAt) {
+          const deletedAt = new Date(vehicle.deletedAt);
+          if (!Number.isNaN(deletedAt.getTime())) details.append(node('span', 'trash-meta', '刪除時間：' + deletedAt.toLocaleString('zh-TW', {timeZone: 'Asia/Taipei', hour12: false})));
+        }
+        if (!canRestore) details.append(node('p', 'trash-blocked', vehicle.canRestore === false ? '同車號已有資料，避免覆蓋，暫時無法復原。' : '此筆資料暫時無法復原。'));
+        const restore = node('button', 'button button-outline trash-restore', '復原');
+        restore.type = 'button';
+        restore.dataset.canRestore = String(canRestore);
+        restore.setAttribute('aria-label', '復原車號 ' + (carId || '未命名車輛'));
+        restore.addEventListener('click', () => { if (!restore.disabled) emit('restore-vehicle', {trashId, carId}); });
+        card.append(details, restore);
+        list.append(card);
+      });
+      content.append(list);
+    }
+    syncControls();
+    openDialog('trash-dialog');
+  }
+
   $('vehicle-search').addEventListener('focus', () => { showVehicleOptions(''); $('vehicle-search').select(); });
   $('vehicle-search').addEventListener('input', event => showVehicleOptions(event.target.value));
   $('vehicle-search').addEventListener('blur', () => setTimeout(() => {
@@ -502,6 +544,13 @@
   $('audit-button').addEventListener('click', () => { $('audit-content').replaceChildren(node('p', 'empty-panel', '正在檢查照片…')); openDialog('audit-dialog'); emit('audit', { vehicleId: state.vehicleId }); });
   document.querySelectorAll('[data-open-settings]').forEach(button => button.addEventListener('click', () => openSettings()));
   $('import-word-button').addEventListener('click', openDocuments);
+  $('delete-vehicle-button').addEventListener('click', () => { if (!$('delete-vehicle-button').disabled) emit('delete-vehicle', {vehicleId: state.vehicleId}); });
+  $('open-trash-button').addEventListener('click', () => {
+    if ($('open-trash-button').disabled) return;
+    $('trash-content').replaceChildren(node('p', 'empty-panel', '正在讀取回收桶…'));
+    openDialog('trash-dialog');
+    emit('open-trash');
+  });
   document.querySelectorAll('[data-close-dialog]').forEach(button => button.addEventListener('click', () => closeDialog(button.dataset.closeDialog)));
   document.querySelectorAll('dialog').forEach(dialog => {
     dialog.addEventListener('close', () => {
@@ -562,6 +611,6 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (state.updateRequested) location.reload(); });
   }
 
-  window.VehiclePhotoUI = { on, renderVehicles, renderVehicle, renderItems, renderQueue, setBusy, setProgress, showMessage, renderAudit, showPreview, clearPreview, setPreviewLoading, showMemberLink, setSharedFolder, setRole, setConnection, setReady, setSettings, getSettings, setSelection, getSelection, openSettings, openDocuments, closeSettings: () => closeDialog('settings-dialog'), closeDialog, setImportStatus: text => { $('import-status').textContent = text || ''; }, dispose: clearPreview };
+  window.VehiclePhotoUI = { on, renderVehicles, renderVehicle, renderItems, renderQueue, setBusy, setProgress, showMessage, renderAudit, renderTrash, showPreview, clearPreview, setPreviewLoading, showMemberLink, setSharedFolder, setRole, setConnection, setReady, setSettings, getSettings, setSelection, getSelection, openSettings, openDocuments, closeSettings: () => closeDialog('settings-dialog'), closeDialog, setImportStatus: text => { $('import-status').textContent = text || ''; }, dispose: clearPreview };
   syncControls();
 })();

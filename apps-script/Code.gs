@@ -116,6 +116,9 @@ function doPost(e) {
       provisionMember: function () { return provisionMember_(p, user); },
       shareCollaborationFolder: function () { return shareCollaborationFolder_(p, user); },
       listVehicles: function () { return listVehicles_(); },
+      deleteVehicle: function () { return deleteVehicle_(p, user); },
+      listDeletedVehicles: function () { return listDeletedVehicles_(); },
+      restoreVehicle: function () { return restoreVehicle_(p, user); },
       importTemplate: function () { return importTemplate_(p, user); },
       getVehicle: function () { return getVehicle_(p); },
       getTemplate: function () { return getTemplate_(p); },
@@ -150,20 +153,26 @@ function importTemplate_(p, user) {
   inspection.carId = derivedCarId;
   var inspectionJson = JSON.stringify(inspection);
   require_(inspectionJson.length <= VP.MAX_JSON_CELL, 'INSPECTION_TOO_LARGE', 'Word 項目資料過大，請拆成較小文件。');
-  var existing = withLock_(function () {
+  var inspected = withLock_(function () {
     var db = database_();
-    return rows_(db, 'Templates').find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && r.state === 'READY'; });
+    var state = vehicleState_(derivedCarId);
+    var existing = !state.deleted && rows_(db, 'Templates').find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && templateVisible_(r, state); });
+    return { existing: existing, lifecycle: vehicleLifecycle_(state) };
   });
-  if (existing) return importResult_(derivedCarId, existing.version, true);
+  if (inspected.existing) return importResult_(derivedCarId, inspected.existing.version, true);
   storagePreflight_(bytes.length, 0);
   var ownFile = privateFolder_().createFile(Utilities.newBlob(bytes, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', filename));
   var ownFileId = ownFile.getId();
   try {
     return withLock_(function () {
       var db = database_();
+      var vehicleState = vehicleState_(derivedCarId);
+      require_(vehicleLifecycle_(vehicleState) === inspected.lifecycle, 'VEHICLE_CHANGED', '此車資料已刪除或復原，請重新整理後再匯入 Word。');
+      finalizeVehicleRecords_(vehicleState);
       var templates = rows_(db, 'Templates');
-      var duplicate = templates.find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && r.state === 'READY'; });
+      var duplicate = !vehicleState.deleted && templates.find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && templateVisible_(r, vehicleState); });
       if (duplicate) return importResult_(derivedCarId, duplicate.version, true);
+      var era = vehicleState.deleted ? Utilities.getUuid() : vehicleState.era || 'legacy';
       var version = templates.filter(function (r) { return r.carId === derivedCarId; })
         .reduce(function (max, r) { return Math.max(max, Number(r.version)); }, 0) + 1;
       var now = now_();
@@ -175,11 +184,12 @@ function importTemplate_(p, user) {
       }));
       // The READY marker is written only after every item row exists. Readers use it
       // as the source of truth even if the redundant Cars index write later fails.
-      template.state = 'READY';
+      template.state = era === 'legacy' ? 'READY' : 'READY:' + era;
       save_(db, 'Templates', template);
       var car = rows_(db, 'Cars').find(function (r) { return r.carId === derivedCarId; });
       var nextCar = { carId: derivedCarId, latestVersion: version, filename: filename, updatedAt: now };
       if (car) { nextCar._row = car._row; save_(db, 'Cars', nextCar); } else append_(db, 'Cars', nextCar);
+      saveVehicleState_(derivedCarId, { deleted: false, era: era, activeVersion: version, lastDeletedAt: Number(vehicleState.lastDeletedAt) || 0 });
       return importResult_(derivedCarId, version, false);
     });
   } finally {
@@ -197,7 +207,8 @@ function importResult_(carId, importedVersion, duplicate) {
 }
 
 function listVehicles_() {
-  var templates = rows_(database_(), 'Templates').filter(function (r) { return r.state === 'READY'; });
+  var allProperties = PropertiesService.getScriptProperties().getProperties();
+  var templates = rows_(database_(), 'Templates').filter(function (r) { return templateVisible_(r, vehicleState_(r.carId, allProperties)); });
   var latest = Object.create(null);
   templates.forEach(function (r) { if (!latest[r.carId] || Number(r.version) > Number(latest[r.carId].version)) latest[r.carId] = r; });
   return { vehicles: Object.keys(latest).sort().map(function (id) {
@@ -214,6 +225,7 @@ function getVehicle_(p) {
   var photos = committedPhotos_(db, template.carId, template.version).map(photoMetadata_);
   var counts = countPhotos_(inspection.items, photos);
   return { carId: template.carId, version: Number(template.version), templateVersion: Number(template.version), filename: template.filename,
+    editGeneration: String(Number(vehicleState_(template.carId).lastDeletedAt) || ''),
     templateSha256: template.sha256, updatedAt: template.createdAt, inspection: inspection, items: inspection.items,
     photos: photos, counts: counts, audit: counts };
 }
@@ -237,16 +249,20 @@ function beginBatch_(p, user) {
   return withLock_(function () {
     var db = database_();
     requireLatest_(db, carId, version);
+    if (p.editGeneration !== undefined) require_(String(p.editGeneration) === String(Number(vehicleState_(carId).lastDeletedAt) || ''),
+      'VERSION_CONFLICT', '車輛資料已變更，請重新整理後確認項目。');
     var t = template_(db, carId, version);
     if (stage !== '車頭') require_(JSON.parse(t.inspectionJson).items.some(function (i) { return i.id === itemId; }), 'ITEM_NOT_FOUND', 'Word 中沒有此項目。');
     var existing = rows_(db, 'Batches').find(function (r) { return r.batchId === batchId; });
     if (existing) {
       require_(existing.memberHash === user.memberHash && existing.carId === carId && Number(existing.version) === version && existing.itemId === itemId && existing.stage === stage && Number(existing.expectedCount) === count,
         'ID_CONFLICT', '此批次 ID 已用於不同內容。請建立新批次。');
+      validateBatchLifecycle_(existing);
       return batchMetadata_(existing, db);
     }
     var batch = { batchId: batchId, carId: carId, version: version, itemId: itemId, stage: stage, expectedCount: count,
-      state: 'PENDING', memberHash: user.memberHash, userName: user.userName, createdAt: now_(), committedAt: '' };
+      state: 'PENDING', memberHash: user.memberHash, userName: user.userName,
+      createdAt: new Date(Math.max(Date.now(), (Number(vehicleState_(carId).lastDeletedAt) || 0) + 1)).toISOString(), committedAt: '' };
     append_(db, 'Batches', batch);
     return batchMetadata_(batch, db);
   });
@@ -407,12 +423,16 @@ function batchMetadata_(b, db) {
 function ownedBatch_(db, batchId, user) {
   var batch = rows_(db, 'Batches').find(function (r) { return r.batchId === batchId; });
   require_(batch && batch.memberHash === user.memberHash, 'BATCH_NOT_FOUND', '找不到您建立的批次。請使用建立批次時的成員金鑰。');
+  template_(db, batch.carId, batch.version);
+  validateBatchLifecycle_(batch);
   return batch;
 }
 
 function template_(db, value, version) {
   var carId = carId_(value);
-  var candidates = rows_(db, 'Templates').filter(function (r) { return r.carId === carId && r.state === 'READY'; });
+  var state = vehicleState_(carId);
+  require_(!state.deleted, 'VEHICLE_DELETED', '這台車已移至回收桶，請重新整理車輛清單，或先從回收桶復原。');
+  var candidates = rows_(db, 'Templates').filter(function (r) { return r.carId === carId && templateVisible_(r, state); });
   if (version !== undefined && version !== null && version !== '') {
     var requested = integer_(version, 'version', 1, 1000000);
     candidates = candidates.filter(function (r) { return Number(r.version) === requested; });
@@ -425,6 +445,127 @@ function template_(db, value, version) {
 function requireLatest_(db, carId, version) {
   var latest = template_(db, carId);
   require_(Number(latest.version) === Number(version), 'VERSION_CONFLICT', '已有新版 Word。請重新整理後，確認正確項目再上傳。');
+}
+
+// The trash index changes visibility only. Original Drive files stay private and
+// remain available for an explicit restore; no shared-folder files are moved.
+function vehicleStateKey_(carId) { return 'CAR_STATE_' + sha256_(carId); }
+function trashRecordKey_(trashId) { return 'CAR_TRASH_' + sha256_(trashId); }
+function storedJson_(raw) {
+  if (!raw) return null;
+  try { var value = JSON.parse(raw); require_(value && typeof value === 'object' && !Array.isArray(value), 'DB_STATE', '回收桶資料格式異常，請管理員檢查。'); return value; }
+  catch (error) { if (error.apiCode) throw error; fail_('DB_STATE', '回收桶資料格式異常，請管理員檢查。'); }
+}
+function vehicleState_(carId, allProperties) {
+  var key = vehicleStateKey_(carId);
+  var raw = allProperties ? allProperties[key] : PropertiesService.getScriptProperties().getProperty(key);
+  return storedJson_(raw) || { deleted: false, era: 'legacy', activeVersion: 0, lastDeletedAt: 0 };
+}
+function saveVehicleState_(carId, state) {
+  PropertiesService.getScriptProperties().setProperty(vehicleStateKey_(carId), JSON.stringify(state));
+}
+function templateEra_(template) {
+  return template.state === 'READY' ? 'legacy' : String(template.state).indexOf('READY:') === 0 ? String(template.state).slice(6) : '';
+}
+function templateVisible_(template, state) {
+  return !state.deleted && templateEra_(template) === (state.era || 'legacy') && (!state.activeVersion || Number(template.version) <= Number(state.activeVersion));
+}
+function vehicleLifecycle_(state) {
+  return JSON.stringify([!!state.deleted, state.era || 'legacy', Number(state.lastDeletedAt) || 0]);
+}
+function validateBatchLifecycle_(batch) {
+  var state = vehicleState_(batch.carId);
+  require_(!state.deleted, 'VEHICLE_DELETED', '這台車已移至回收桶。');
+  require_(batch.state === 'COMMITTED' || !state.lastDeletedAt || Date.parse(batch.createdAt) > Number(state.lastDeletedAt),
+    'BATCH_INVALIDATED', '這批照片建立後，車輛資料已刪除或復原，請重新選擇車號、項目與照片建立新批次。');
+}
+function trashRecord_(trashId) { return storedJson_(PropertiesService.getScriptProperties().getProperty(trashRecordKey_(trashId))); }
+function saveTrashRecord_(record) { PropertiesService.getScriptProperties().setProperty(trashRecordKey_(record.trashId), JSON.stringify(record)); }
+function finalizeVehicleRecords_(state) {
+  var record;
+  if (state.deleted && state.trashId) {
+    record = trashRecord_(state.trashId);
+    require_(record, 'DB_STATE', '找不到車輛回收紀錄，請管理員檢查。');
+    if (record.status === 'PREPARED') { record.status = 'DELETED'; saveTrashRecord_(record); }
+  }
+  if (!state.deleted && state.lastRestoreId) {
+    record = trashRecord_(state.lastRestoreId);
+    require_(record, 'DB_STATE', '找不到車輛復原紀錄，請管理員檢查。');
+    if (record.status !== 'RESTORED') { record.status = 'RESTORED'; saveTrashRecord_(record); }
+  }
+}
+function deleteVehicle_(p, user) {
+  require_(user && (user.role === 'member' || user.role === 'admin'), 'FORBIDDEN', '請先連線共用工作區。');
+  var carId = carId_(p.carId), version = integer_(p.version, 'version', 1, 1000000), operationId = id_(p.operationId, 'operationId');
+  require_(p.confirmCarId === carId, 'CONFIRMATION_REQUIRED', '請先確認要刪除的完整車號。');
+  return withLock_(function () {
+    var db = database_(), state = vehicleState_(carId), record = trashRecord_(operationId);
+    if (record) {
+      require_(record.carId === carId && Number(record.version) === version, 'OPERATION_CONFLICT', '此刪除操作 ID 已用於另一份資料。');
+      if (record.status === 'RESTORED') return { carId: carId, version: version, trashId: operationId, state: 'RESTORED', alreadyApplied: true };
+      if (record.status === 'DELETED' || state.deleted && state.trashId === operationId) {
+        finalizeVehicleRecords_(state);
+        return { carId: carId, version: version, trashId: operationId, state: 'TRASHED', deletedAt: record.deletedAt, alreadyApplied: true };
+      }
+      require_(record.status === 'PREPARED' && record.previousLifecycle === vehicleLifecycle_(state), 'VEHICLE_CHANGED', '這台車的狀態已改變，請重新整理後確認刪除。');
+    }
+    requireLatest_(db, carId, version);
+    finalizeVehicleRecords_(state);
+    var template = template_(db, carId, version);
+    var newestBatchTime = rows_(db, 'Batches').filter(function (b) { return b.carId === carId; })
+      .reduce(function (latest, b) { return Math.max(latest, Date.parse(b.createdAt) || 0); }, 0);
+    var deletedAtMs = Math.max(Date.now(), (Number(state.lastDeletedAt) || 0) + 1, newestBatchTime, record ? Number(record.deletedAtMs) || 0 : 0);
+    if (!record) {
+      record = { trashId: operationId, carId: carId, version: version, filename: template.filename, era: state.era || 'legacy',
+        deletedAt: new Date(deletedAtMs).toISOString(), deletedAtMs: deletedAtMs, deletedBy: user.userName,
+        previousLifecycle: vehicleLifecycle_(state), status: 'PREPARED' };
+    }
+    // A prior PREPARED write may have succeeded while its visibility update
+    // failed. Include batches created before THIS successful deletion attempt.
+    record.deletedAtMs = deletedAtMs; record.deletedAt = new Date(deletedAtMs).toISOString(); saveTrashRecord_(record);
+    saveVehicleState_(carId, { deleted: true, era: record.era, activeVersion: version, lastDeletedAt: record.deletedAtMs, trashId: operationId });
+    record.status = 'DELETED'; saveTrashRecord_(record);
+    return { carId: carId, version: version, trashId: operationId, state: 'TRASHED', deletedAt: record.deletedAt, alreadyApplied: false };
+  });
+}
+function listDeletedVehicles_() {
+  return withLock_(function () {
+    database_();
+    var properties = PropertiesService.getScriptProperties().getProperties();
+    var records = Object.keys(properties).filter(function (key) { return /^CAR_TRASH_[a-f0-9]{64}$/.test(key); })
+      .map(function (key) { return storedJson_(properties[key]); }).filter(function (record) {
+        var state = vehicleState_(record.carId, properties);
+        if (!state.deleted && state.lastRestoreId === record.trashId) return false;
+        return record.status === 'DELETED' || record.status === 'PREPARED' && state.deleted && state.trashId === record.trashId;
+      }).map(function (record) {
+        var state = vehicleState_(record.carId, properties);
+        return { trashId: record.trashId, carId: record.carId, filename: record.filename, version: Number(record.version),
+          deletedAt: record.deletedAt, canRestore: !!state.deleted };
+      });
+    records.sort(function (a, b) { return b.deletedAt.localeCompare(a.deletedAt) || a.trashId.localeCompare(b.trashId); });
+    return { vehicles: records };
+  });
+}
+function restoreVehicle_(p, user) {
+  require_(user && (user.role === 'member' || user.role === 'admin'), 'FORBIDDEN', '請先連線共用工作區。');
+  var trashId = id_(p.trashId, 'trashId');
+  return withLock_(function () {
+    var db = database_(), record = trashRecord_(trashId);
+    require_(record, 'TRASH_NOT_FOUND', '找不到這筆回收資料。');
+    var state = vehicleState_(record.carId);
+    if (record.status === 'RESTORED' || !state.deleted && state.lastRestoreId === trashId) {
+      finalizeVehicleRecords_(state);
+      return { carId: record.carId, version: Number(record.version), alreadyRestored: true };
+    }
+    require_(record.status === 'DELETED' || record.status === 'PREPARED' && state.deleted && state.trashId === trashId, 'TRASH_NOT_FOUND', '找不到已完成刪除的資料。');
+    require_(state.deleted, 'RESTORE_CONFLICT', '目前已有同車號資料，請先處理現有資料後再復原，避免覆寫。');
+    require_(rows_(db, 'Templates').some(function (t) { return t.carId === record.carId && Number(t.version) === Number(record.version) && templateEra_(t) === record.era; }),
+      'TRASH_NOT_FOUND', '找不到回收的 Word 版本，請管理員檢查。');
+    finalizeVehicleRecords_(state);
+    saveVehicleState_(record.carId, { deleted: false, era: record.era, activeVersion: Number(record.version), lastDeletedAt: Number(state.lastDeletedAt) || 0, lastRestoreId: trashId });
+    record.status = 'RESTORED'; saveTrashRecord_(record);
+    return { carId: record.carId, version: Number(record.version), alreadyRestored: false };
+  });
 }
 
 function normalizeInspection_(value) {

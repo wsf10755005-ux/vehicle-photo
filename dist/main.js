@@ -21,17 +21,24 @@
     try { return await action(); }
     catch (error) {
       if (state.connectionFailed) UI.setConnection('error');
-      if (error && ['VERSION_CONFLICT', 'VERSION_MISMATCH'].includes(error.code) && state.queue.length) {
+      if (error?.code === 'VEHICLE_DELETED') {
+        if (state.vehicle && (!error.requestedCarId || error.requestedCarId === state.vehicle.carId)) await clearVehicleLocally(state.vehicle.carId);
+        try { await refreshVehicles(); } catch (_) {}
+        showError(error);
+      } else if (error?.code === 'BATCH_INVALIDATED' && state.queue.length) {
+        try { await adoptLatestDocument(undefined, true); } catch (recoveryError) { showError(recoveryError); }
+      } else if (error && ['VERSION_CONFLICT', 'VERSION_MISMATCH'].includes(error.code) && state.queue.length) {
         try { await adoptLatestDocument(); } catch (recoveryError) { showError(recoveryError); }
       } else showError(error);
     }
     finally { state.busy = false; UI.setBusy(false); }
   }
   function currentVersion() { return state.vehicle && String(state.vehicle.version || state.vehicle.templateVersion || ''); }
+  function currentGeneration() { return String(state.vehicle?.editGeneration || ''); }
   async function draftKey() {
     if (!state.api || !state.vehicle) return null;
     const scope = state.api.demo ? 'demo' : await D.hash(new TextEncoder().encode(state.api.url + '\n' + state.api.key));
-    return 'draft:' + scope + ':' + state.vehicle.carId + ':' + currentVersion();
+    return 'draft:' + scope + ':' + state.vehicle.carId + ':' + currentVersion() + (currentGeneration() ? ':g' + currentGeneration() : '');
   }
   async function saveDraft() {
     const key = await draftKey();
@@ -44,6 +51,13 @@
     for (const photo of state.queue) if (photo.previewUrl) URL.revokeObjectURL(photo.previewUrl);
     state.queue = []; state.batch = null; UI.renderQueue([]);
   }
+  async function clearVehicleLocally(id) {
+    if (!state.vehicle || state.vehicle.carId !== id) return;
+    const key = await draftKey();
+    clearQueue(); state.vehicle = null; state.template = null; state.photoCache.clear();
+    UI.clearPreview(); renderVehicle(); UI.setSelection({vehicleId:'',itemId:'',phase:'前'});
+    if (key) await drafts.delete(key);
+  }
   async function allowChange() {
     if (state.batch) { UI.showMessage('這批已開始上傳，請先按重試完成原本的項目，避免照片被改到別台車或其他項目。', 'error'); return false; }
     if (!state.queue.length) return true;
@@ -53,7 +67,7 @@
     clearQueue(); return true;
   }
   function normalizeVehicle(data) {
-    const vehicle = {...data, carId: carId(data), version: String(data.version || data.templateVersion || '')};
+    const vehicle = {...data, carId: carId(data), version: String(data.version || data.templateVersion || ''), editGeneration:String(data.editGeneration || '')};
     vehicle.inspection = vehicle.inspection || {items: vehicle.items || [], metadata: vehicle.metadata || {}, headSlots: []};
     vehicle.items = vehicle.items || vehicle.inspection.items || [];
     vehicle.photos = asArray(vehicle.photos, 'photos').map(photo => ({...photo, id: photoId(photo), stage: phaseName(photo.stage)}));
@@ -82,7 +96,10 @@
   }
   async function loadVehicle(id, restoreDraft = true) {
     const prior = state.vehicle;
-    const vehicle = normalizeVehicle(await state.api.call('getVehicle', {carId: id}));
+    let payload;
+    try { payload = await state.api.call('getVehicle', {carId: id}); }
+    catch (error) { error.requestedCarId = id; throw error; }
+    const vehicle = normalizeVehicle(payload);
     if (!vehicle.version) throw new Error('車輛文件缺少版本資料，請管理員重新匯入。');
     clearQueue(); state.vehicle = vehicle; state.template = null; state.photoCache.clear();
     UI.clearPreview(); renderVehicle();
@@ -101,25 +118,65 @@
   async function reloadCurrent() {
     const selected = UI.getSelection();
     const priorVersion = currentVersion();
+    const priorGeneration = currentGeneration();
     const latest = normalizeVehicle(await state.api.call('getVehicle', {carId: state.vehicle.carId}));
-    if (latest.version !== priorVersion) {
+    if (latest.version !== priorVersion || latest.editGeneration !== priorGeneration) {
       if (state.queue.length) { await adoptLatestDocument(latest); throw new Error('文件已更新，照片已保留，請重新選擇新版文件的項目。'); }
       state.template = null; state.photoCache.clear(); UI.clearPreview();
     }
     state.vehicle = latest;
     renderVehicle(); UI.setSelection(selected);
   }
-  async function adoptLatestDocument(latest) {
+  async function adoptLatestDocument(latest, force = false) {
     if (!state.vehicle) throw new Error('請重新選擇車號。');
     const oldKey = await draftKey();
     latest = latest || normalizeVehicle(await state.api.call('getVehicle', {carId: state.vehicle.carId}));
-    if (latest.version === currentVersion()) throw new Error('這批照片無法完成，請檢查項目與連線後重試。');
+    if (!force && latest.version === currentVersion() && latest.editGeneration === currentGeneration()) throw new Error('這批照片無法完成，請檢查項目與連線後重試。');
     state.queue = state.queue.map(photo => ({...photo, id: D.id(), version: latest.version, status: 'pending'}));
     state.batch = null; state.vehicle = latest; state.template = null; state.photoCache.clear();
     UI.clearPreview(); renderVehicle(); UI.renderQueue(state.queue);
     UI.setSelection({vehicleId: latest.carId, itemId: '', phase: '前'});
     await saveDraft(); if (oldKey) await drafts.delete(oldKey);
-    UI.showMessage('公司已更新這台車的文件。照片仍保留，請重新選擇新版的項目與階段後完成。', 'info');
+    UI.showMessage('車輛資料已更新或復原。待傳照片仍保留，請重新選擇項目與階段後完成。', 'info');
+  }
+  async function runMaintenance() {
+    const operation = state.pendingMaintenance;
+    if (!operation) return;
+    let result;
+    try { result = await state.api.call(operation.action, operation.payload); }
+    catch (error) {
+      error.requestedCarId = operation.carId;
+      if (error.server && !['SERVICE_ERROR','BUSY'].includes(error.code)) state.pendingMaintenance = null;
+      if (error.code === 'UNKNOWN_ACTION') throw new Error('這個功能需要先更新一次 Google 後端並部署新版本。');
+      throw error;
+    }
+    if (operation.action === 'deleteVehicle') {
+      await clearVehicleLocally(operation.carId);
+      await refreshVehicles();
+      UI.showMessage('車號 ' + operation.carId + ' 的資料與照片已移到回收桶，可從回收桶復原。', 'success');
+    } else {
+      await refreshVehicles();
+      if (!state.queue.length && !state.batch) await loadVehicle(result.carId || operation.carId, false);
+      UI.closeDialog('trash-dialog');
+      UI.showMessage('車號 ' + operation.carId + ' 的資料與照片已復原。', 'success');
+    }
+    state.pendingMaintenance = null;
+  }
+  async function deleteSelectedVehicle(id) {
+    if (!state.vehicle || state.vehicle.carId !== id) throw new Error('請先選擇要刪除的車號。');
+    if (!confirm('確定將車號 ' + id + ' 的整份資料與已上傳照片移到回收桶？此車待傳照片也會清除；之後可以復原。')) return;
+    state.pendingMaintenance = {action:'deleteVehicle',carId:id,payload:{carId:id,version:currentVersion(),confirmCarId:id,operationId:D.id()}};
+    await runMaintenance();
+  }
+  async function openTrash() {
+    if (!state.api || state.api.demo) throw new Error('請從正式共用工作區開啟回收桶。');
+    const result = await state.api.call('listDeletedVehicles');
+    UI.renderTrash({vehicles:asArray(result,'vehicles')});
+  }
+  async function restoreDeletedVehicle(detail) {
+    if (!confirm('確定復原車號 ' + detail.carId + ' 的資料與照片？')) return;
+    state.pendingMaintenance = {action:'restoreVehicle',carId:detail.carId,payload:{trashId:detail.trashId}};
+    await runMaintenance();
   }
   async function selectVehicle(id) {
     if (state.vehicle && state.vehicle.carId === id) return;
@@ -184,7 +241,7 @@
       throw error;
     }
     const entry = new URL('./', location.href);
-    entry.search = 'v=' + (appConfig.entryRevision || '3'); entry.hash = 'join=' + state.pendingInvite.memberKey;
+    entry.search = 'v=' + (appConfig.entryRevision || '4'); entry.hash = 'join=' + state.pendingInvite.memberKey;
     UI.showMemberLink(entry.href); state.pendingInvite = null;
   }
   async function openDemo() {
@@ -264,6 +321,7 @@
   }
   async function submitBatch() {
     if (!state.vehicle || !state.queue.length) throw new Error('請選擇車號並加入一張或多張照片。');
+    await reloadCurrent();
     let selected = UI.getSelection();
     selected.phase = phaseName(selected.phase);
     if (selected.itemId === '__vehicle__') selected.phase = '車頭';
@@ -279,7 +337,7 @@
       state.queue = state.queue.filter(photo => !duplicates.includes(photo));
       UI.renderQueue(state.queue);
       if (!state.queue.length) { await saveDraft(); UI.showMessage('這批照片已經放在相同項目與階段，沒有重複新增。', 'success'); return; }
-      state.batch = {carId: state.vehicle.carId, version: currentVersion(), itemId: selected.itemId, stage: selected.phase, count: state.queue.length, batchId: D.id()};
+      state.batch = {carId: state.vehicle.carId, version: currentVersion(), editGeneration:currentGeneration(), itemId: selected.itemId, stage: selected.phase, count: state.queue.length, batchId: D.id()};
       await saveDraft();
     }
     const batch = state.batch;
@@ -327,6 +385,9 @@
   }
   UI.on('settings-save', detail => busy('連線共用資料庫…', () => connect(detail)));
   UI.on('create-member-link', detail => busy('建立同事專用連結…', () => createMemberLink(detail.name)));
+  UI.on('delete-vehicle', detail => busy('移至回收桶…', () => deleteSelectedVehicle(detail.vehicleId)));
+  UI.on('open-trash', () => busy('讀取回收桶…', openTrash));
+  UI.on('restore-vehicle', detail => busy('復原車輛資料…', () => restoreDeletedVehicle(detail)));
   UI.on('demo', () => busy('準備本機示範…', openDemo));
   UI.on('vehicle-change', detail => { if (detail.vehicleId) busy('讀取車輛文件…', () => selectVehicle(detail.vehicleId)); });
   UI.on('files-selected', detail => busy('準備照片…', () => addFiles(detail.files)));
@@ -339,6 +400,7 @@
   UI.on('submit-batch', () => busy('完成這批照片…', submitBatch));
   UI.on('retry', () => {
     if (state.connectionFailed && state.lastConnectionSettings) return busy('重新連線共用工作區…', () => connect(state.lastConnectionSettings));
+    if (state.pendingMaintenance) return busy('重試資料操作…', runMaintenance);
     return busy('重試這批照片…', submitBatch);
   });
   UI.on('preview', () => busy('準備文件預覽…', previewDocument));

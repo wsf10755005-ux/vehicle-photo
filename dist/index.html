@@ -12,15 +12,15 @@
   <link rel="icon" type="image/svg+xml" href="./icons.svg">
   <link rel="apple-touch-icon" href="./icon-180.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./styles.css?v=4">
   <script defer src="./vendor/jszip.min.js"></script>
   <script defer src="./vendor/docx-preview.min.js"></script>
-  <script defer src="./word-engine.js"></script>
+  <script defer src="./word-engine.js?v=4"></script>
   <script defer src="./data.js"></script>
   <script defer src="./demo.js"></script>
-  <script defer src="./ui.js?v=3"></script>
-  <script defer src="./config.js?v=3"></script>
-  <script defer src="./main.js?v=3"></script>
+  <script defer src="./ui.js?v=4"></script>
+  <script defer src="./config.js?v=4"></script>
+  <script defer src="./main.js?v=4"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到照片紀錄</a>
@@ -42,7 +42,7 @@
     <div class="update-notice" id="update-notice" hidden><span>有新版本可用。</span><button type="button" class="text-button" id="update-button">更新版本</button></div>
     <div id="message" class="message" role="status" aria-live="polite" hidden><span id="message-text"></span><button type="button" class="text-button" id="retry-button" hidden>重試</button><button type="button" class="icon-button message-close" id="message-close" aria-label="關閉提示">×</button></div>
 
-    <section class="workspace-actions" id="workspace-actions" aria-label="共用文件" hidden><div class="workspace-action-buttons"><button class="button button-primary full-width" id="import-word-button" type="button" disabled>匯入 Word</button><a class="button button-outline full-width" id="shared-folder-link" target="_blank" rel="noopener noreferrer" hidden>雲端車輛部</a></div><p class="field-hint">匯入已填好的照片證明文件，建立車號與維修項目。</p></section>
+    <section class="workspace-actions" id="workspace-actions" aria-label="共用文件" hidden><div class="workspace-action-buttons"><button class="button button-primary full-width" id="import-word-button" type="button" disabled>匯入 Word</button><a class="button button-outline full-width" id="shared-folder-link" target="_blank" rel="noopener noreferrer" hidden>雲端車輛部</a><button class="button button-outline full-width" id="open-trash-button" type="button" hidden disabled>回收桶</button></div><p class="field-hint">匯入已填好的照片證明文件，建立車號與維修項目。</p></section>
 
     <section class="panel vehicle-panel" aria-labelledby="vehicle-heading">
       <div class="section-heading"><h2 id="vehicle-heading">選擇車號</h2><span class="field-hint" id="vehicle-count"></span></div>
@@ -54,6 +54,7 @@
       </div>
       <p class="field-hint vehicle-help" id="vehicle-help">連線後即可選擇已匯入的車輛。</p>
       <div id="vehicle-summary" class="vehicle-summary" hidden></div>
+      <div class="vehicle-actions" id="vehicle-actions" hidden><button class="button button-danger-outline" id="delete-vehicle-button" type="button" disabled>刪除此車資料</button><p class="field-hint">整台車的維修項目及照片會移至工具回收桶，可復原。</p></div>
     </section>
 
     <section class="panel capture-panel" aria-label="整理這批照片">
@@ -120,6 +121,7 @@
   <dialog id="member-link-dialog" class="member-link-dialog" aria-labelledby="member-link-dialog-title"><div class="dialog-header"><h2 id="member-link-dialog-title">同事專用連結</h2><button type="button" class="icon-button" data-close-dialog="member-link-dialog" aria-label="關閉同事專用連結">×</button></div><div class="member-link-content"><p>將這個連結私下傳給同事，開啟後就能進入共用資料。</p><label for="member-link-url">專用連結</label><input id="member-link-url" type="text" readonly autocomplete="off" spellcheck="false" aria-describedby="member-link-help"><button class="button button-primary full-width" id="copy-member-link" type="button">複製同事連結</button><p id="member-link-copy-status" class="field-hint" role="status" aria-live="polite"></p><p id="member-link-help" class="member-link-note">持有這個連結的人即可使用共用資料，請只提供給可使用資料的同事。</p></div></dialog>
   <dialog id="preview-dialog" class="preview-dialog" aria-labelledby="preview-title"><div class="dialog-header"><h2 id="preview-title">文件預覽</h2><button type="button" class="icon-button" data-close-dialog="preview-dialog" aria-label="關閉預覽">×</button></div><div class="preview-toolbar"><p>預覽可能與 Word 實際排版略有差異，下載後可再確認。</p><a class="button button-primary" id="download-document" download="維修照片紀錄.docx" hidden>下載 Word</a></div><div id="document-preview" class="document-preview" aria-live="polite"><p class="empty-panel">正在產生預覽…</p></div></dialog>
   <dialog id="audit-dialog" class="audit-dialog" aria-labelledby="audit-title"><div class="dialog-header"><h2 id="audit-title">缺照檢查</h2><button type="button" class="icon-button" data-close-dialog="audit-dialog" aria-label="關閉缺照檢查">×</button></div><div class="audit-content" id="audit-content"><p class="empty-panel">正在檢查照片…</p></div></dialog>
+  <dialog id="trash-dialog" class="trash-dialog" aria-labelledby="trash-title"><div class="dialog-header"><h2 id="trash-title">回收桶</h2><button type="button" class="icon-button" data-close-dialog="trash-dialog" aria-label="關閉回收桶">×</button></div><div class="trash-content" id="trash-content"><p class="empty-panel">正在讀取回收桶…</p></div></dialog>
   <noscript><div class="noscript-message">請啟用瀏覽器的 JavaScript，才能使用照片整理與文件預覽功能。</div></noscript>
 </body>
 </html>

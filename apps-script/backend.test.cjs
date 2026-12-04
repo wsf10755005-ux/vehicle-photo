@@ -125,6 +125,7 @@ function mock() {
 }
 
 module.exports = { createMock: mock, mock, source };
+function deletion(operationId = 'delete-1', version = 1, carId = '12345') { return { carId, version, confirmCarId: carId, operationId }; }
 
 if (require.main === module) {
 test('owner setup is idempotent; server stores hashes and roles, never plaintext keys', () => {
@@ -405,5 +406,152 @@ test('a failed setup property write cannot cause a later retry to reopen owner-r
   };
   assert.equal(fresh.api('shareCollaborationFolder', { folderId: freshFolder.id }).error.code, 'SERVICE_ERROR');
   assert.equal(freshFolder.sharing, 'PRIVATE'); assert.equal(freshFolder.shareCalls, 0);
+});
+
+test('vehicle deletion hides the whole vehicle and its photos, is idempotent, and restores without deleting Drive files', () => {
+  const m = mock(); m.imported(); m.begin('old-batch'); const photo = m.photo('old-batch');
+  m.okay('uploadPhoto', photo, m.member); m.okay('commitBatch', { batchId: 'old-batch' }, m.member);
+  const fileIds = [...m.files.keys()];
+  const removed = m.okay('deleteVehicle', deletion(), m.member);
+  assert.equal(removed.state, 'TRASHED'); assert.equal(removed.trashId, 'delete-1');
+  assert.equal(m.okay('listVehicles').vehicles.length, 0);
+  for (const action of ['getVehicle','getTemplate','listPhotos','audit']) assert.equal(m.api(action, { carId:'12345' }).error.code, 'VEHICLE_DELETED');
+  assert.equal(m.api('getPhoto', { photoId:photo.photoId }).error.code, 'VEHICLE_DELETED');
+  assert.equal(m.api('beginBatch', {carId:'12345',version:1,itemId:'t0-r4',batchId:'new',stage:'前',count:1}, m.member).error.code, 'VEHICLE_DELETED');
+  assert.equal(m.api('uploadPhoto', photo, m.member).error.code, 'VEHICLE_DELETED');
+  assert.equal(m.api('commitBatch', {batchId:'old-batch'}, m.member).error.code, 'VEHICLE_DELETED');
+  assert.equal(m.okay('deleteVehicle', deletion(), m.member).alreadyApplied, true);
+  const bin = m.okay('listDeletedVehicles', {}, m.member).vehicles;
+  assert.equal(bin.length,1); assert.equal(bin[0].carId,'12345'); assert.equal(bin[0].canRestore,true);
+  assert.deepEqual([...m.files.keys()], fileIds); assert.equal([...m.files.values()].some(file => file.trashed),false);
+  assert.equal(m.okay('restoreVehicle', {trashId:'delete-1'}, m.member).version,1);
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).photos.length,1);
+  assert.equal(m.okay('getPhoto',{photoId:photo.photoId}).base64,photo.base64);
+  assert.equal(m.okay('listDeletedVehicles').vehicles.length,0);
+  assert.equal(m.okay('restoreVehicle',{trashId:'delete-1'}).alreadyRestored,true);
+});
+
+test('deletion requires authentication, exact vehicle confirmation and the reviewed version; operation IDs cannot be reused', () => {
+  const m = mock(); m.imported();
+  for (const action of ['deleteVehicle','listDeletedVehicles','restoreVehicle']) assert.equal(m.api(action, deletion(), '').error.code,'UNAUTHORIZED');
+  assert.equal(m.api('deleteVehicle',{...deletion(),confirmCarId:'1234'},m.member).error.code,'CONFIRMATION_REQUIRED');
+  assert.equal(m.api('deleteVehicle',deletion('bad-version',2),m.member).error.code,'VERSION_CONFLICT');
+  m.okay('importTemplate',m.template(1),m.member);
+  assert.equal(m.api('deleteVehicle',deletion(),m.member).error.code,'VERSION_CONFLICT');
+  assert.equal(m.okay('listDeletedVehicles').vehicles.length,0);
+  m.okay('deleteVehicle',deletion('delete-v2',2),m.member);
+  m.okay('importTemplate',m.template(0,'54321'),m.member);
+  assert.equal(m.api('deleteVehicle',deletion('delete-v2',1,'54321'),m.member).error.code,'OPERATION_CONFLICT');
+  assert.equal(m.api('restoreVehicle',{trashId:'missing'},m.member).error.code,'TRASH_NOT_FOUND');
+});
+
+test('identical Word reimport after deletion starts clean; active same-number vehicles block restore and eras never mix photos', () => {
+  const m = mock(); m.imported(); m.begin('first'); const first=m.photo('first','first-photo');
+  m.okay('uploadPhoto',first,m.member); m.okay('commitBatch',{batchId:'first'},m.member);
+  m.okay('deleteVehicle',deletion('first-delete'),m.member);
+  const fresh=m.imported(); assert.equal(fresh.version,2); assert.equal(fresh.alreadyExists,false); assert.equal(fresh.photos.length,0);
+  assert.equal(m.api('getPhoto',{photoId:first.photoId}).error.code,'VEHICLE_NOT_FOUND');
+  assert.equal(m.okay('listDeletedVehicles').vehicles[0].canRestore,false);
+  assert.equal(m.api('restoreVehicle',{trashId:'first-delete'},m.member).error.code,'RESTORE_CONFLICT');
+  m.begin('second',1,'前',2); const second=m.photo('second','second-photo',8);
+  m.okay('uploadPhoto',second,m.member); m.okay('commitBatch',{batchId:'second'},m.member);
+  m.okay('deleteVehicle',deletion('second-delete',2),m.member);
+  m.okay('restoreVehicle',{trashId:'first-delete'},m.member);
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).version,1);
+  assert.deepEqual(m.okay('getVehicle',{carId:'12345'}).photos.map(p=>p.photoId),['first-photo']);
+  assert.equal(m.api('getPhoto',{photoId:second.photoId}).error.code,'VEHICLE_NOT_FOUND');
+  m.okay('deleteVehicle',deletion('third-delete',1),m.member);
+  m.okay('restoreVehicle',{trashId:'second-delete'},m.member);
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).version,2);
+  assert.deepEqual(m.okay('getVehicle',{carId:'12345'}).photos.map(p=>p.photoId),['second-photo']);
+});
+
+test('restoring invalidates old pending batches and exposes a fresh edit generation for new uploads', () => {
+  const m = mock(); m.imported(); assert.equal(m.okay('getVehicle',{carId:'12345'}).editGeneration,'');
+  m.begin('pending'); const photo=m.photo('pending'); m.okay('uploadPhoto',photo,m.member);
+  m.okay('deleteVehicle',deletion(),m.member); m.okay('restoreVehicle',{trashId:'delete-1'},m.member);
+  const generation=m.okay('getVehicle',{carId:'12345'}).editGeneration; assert.ok(generation);
+  assert.equal(m.api('beginBatch',{carId:'12345',version:1,itemId:'t0-r4',batchId:'pending',stage:'前',count:1},m.member).error.code,'BATCH_INVALIDATED');
+  assert.equal(m.api('uploadPhoto',photo,m.member).error.code,'BATCH_INVALIDATED');
+  assert.equal(m.api('commitBatch',{batchId:'pending'},m.member).error.code,'BATCH_INVALIDATED');
+  assert.equal(m.api('beginBatch',{carId:'12345',version:1,itemId:'t0-r4',batchId:'stale-generation',stage:'前',count:1,editGeneration:''},m.member).error.code,'VERSION_CONFLICT');
+  m.okay('beginBatch',{carId:'12345',version:1,itemId:'t0-r4',batchId:'fresh',stage:'前',count:1,editGeneration:generation},m.member);
+  m.okay('uploadPhoto',m.photo('fresh','fresh-photo',4),m.member); m.okay('commitBatch',{batchId:'fresh'},m.member);
+  assert.deepEqual(m.okay('getVehicle',{carId:'12345'}).photos.map(p=>p.photoId),['fresh-photo']);
+});
+
+test('deletion during an in-flight Word import cannot silently reactivate that vehicle', () => {
+  const m = mock(); m.imported(); m.setHook(()=>m.okay('deleteVehicle',deletion(),m.member));
+  assert.equal(m.api('importTemplate',m.template(1),m.member).error.code,'VEHICLE_CHANGED');
+  assert.equal(m.okay('listVehicles').vehicles.length,0);
+  assert.equal(m.okay('listDeletedVehicles').vehicles.length,1);
+  assert.equal([...m.files.values()].filter(file=>file.name.endsWith('.docx')&&!file.trashed).length,1);
+});
+
+test('deletion and restoration during a Drive photo write cannot resume a stale batch', () => {
+  const m = mock(); m.imported(); m.begin('pending');
+  m.setHook(()=>{m.okay('deleteVehicle',deletion(),m.member);m.okay('restoreVehicle',{trashId:'delete-1'},m.member);});
+  assert.equal(m.api('uploadPhoto',m.photo('pending'),m.member).error.code,'BATCH_INVALIDATED');
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).photos.length,0);
+  assert.equal([...m.files.values()].filter(file=>file.name.endsWith('.jpg')&&!file.trashed).length,0);
+});
+
+test('partially failed property writes leave recoverable, idempotent delete and restore operations', () => {
+  const m = mock(); m.imported(); const props=m.context.PropertiesService.getScriptProperties(), set=props.setProperty;
+  props.setProperty=(key,value)=>{if(key.startsWith('CAR_STATE_'))throw new Error('state write failed');return set(key,value);};
+  assert.equal(m.api('deleteVehicle',deletion(),m.member).error.code,'SERVICE_ERROR');
+  assert.equal(m.okay('listVehicles').vehicles.length,1); assert.equal(m.okay('listDeletedVehicles').vehicles.length,0);
+  props.setProperty=set; m.okay('deleteVehicle',deletion(),m.member);
+  props.setProperty=(key,value)=>{if(key.startsWith('CAR_TRASH_')&&JSON.parse(value).status==='RESTORED')throw new Error('restore acknowledgement failed');return set(key,value);};
+  assert.equal(m.api('restoreVehicle',{trashId:'delete-1'},m.member).error.code,'SERVICE_ERROR');
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).version,1); assert.equal(m.okay('listDeletedVehicles').vehicles.length,0);
+  props.setProperty=set; assert.equal(m.okay('restoreVehicle',{trashId:'delete-1'},m.member).alreadyRestored,true);
+});
+
+test('late delete or restore retries never erase or roll back newer active data', () => {
+  const m=mock(); m.imported(); m.okay('deleteVehicle',deletion(),m.member); m.okay('restoreVehicle',{trashId:'delete-1'},m.member);
+  m.okay('importTemplate',m.template(1),m.member);
+  assert.equal(m.okay('deleteVehicle',deletion(),m.member).state,'RESTORED');
+  assert.equal(m.okay('restoreVehicle',{trashId:'delete-1'},m.member).alreadyRestored,true);
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).version,2);
+});
+
+test('trash and restoration preserve leading-zero vehicle IDs', () => {
+  const m=mock(); m.okay('importTemplate',m.template(0,'00123'),m.member);
+  m.okay('deleteVehicle',deletion('zeros',1,'00123'),m.member);
+  assert.equal(m.okay('listDeletedVehicles').vehicles[0].carId,'00123');
+  m.okay('restoreVehicle',{trashId:'zeros'},m.member);
+  assert.equal(m.okay('listVehicles').vehicles[0].carId,'00123');
+});
+
+test('existing pre-trash workspaces remain readable and deletable without rerunning setup or adding Sheet columns', () => {
+  const m=mock(); m.imported();
+  for(const key of [...m.properties.keys()]) if(key.startsWith('CAR_STATE_'))m.properties.delete(key);
+  const columns=Object.fromEntries([...m.db().sheets].map(([name,sheet])=>[name,[...sheet.values[0]]]));
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).version,1);
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).editGeneration,'');
+  m.okay('deleteVehicle',deletion(),m.member);m.okay('restoreVehicle',{trashId:'delete-1'},m.member);
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).version,1);
+  assert.deepEqual(Object.fromEntries([...m.db().sheets].map(([name,sheet])=>[name,[...sheet.values[0]]])),columns);
+});
+
+test('a delete-then-restore race still rejects the already-started Word import', () => {
+  const m=mock();m.imported();
+  m.setHook(()=>{m.okay('deleteVehicle',deletion(),m.member);m.okay('restoreVehicle',{trashId:'delete-1'},m.member);});
+  assert.equal(m.api('importTemplate',m.template(1),m.member).error.code,'VEHICLE_CHANGED');
+  assert.equal(m.okay('getVehicle',{carId:'12345'}).version,1);
+  assert.equal([...m.files.values()].filter(file=>file.name.endsWith('.docx')&&!file.trashed).length,1);
+});
+
+test('retrying a prepared delete invalidates batches created after its first failed state write', () => {
+  const m=mock();m.imported();const props=m.context.PropertiesService.getScriptProperties(),set=props.setProperty;
+  props.setProperty=(key,value)=>{if(key.startsWith('CAR_STATE_'))throw new Error('delete visibility failed');return set(key,value);};
+  assert.equal(m.api('deleteVehicle',deletion(),m.member).error.code,'SERVICE_ERROR');props.setProperty=set;
+  m.begin('created-during-retry');
+  const batchSheet=m.db().sheets.get('Batches'), prepared=JSON.parse([...m.properties.entries()].find(([key])=>key.startsWith('CAR_TRASH_'))[1]);
+  batchSheet.values[1][9]=new Date(prepared.deletedAtMs+500).toISOString();
+  m.okay('deleteVehicle',deletion(),m.member);m.okay('restoreVehicle',{trashId:'delete-1'},m.member);
+  assert.equal(m.api('uploadPhoto',m.photo('created-during-retry'),m.member).error.code,'BATCH_INVALIDATED');
+  assert.equal(m.api('commitBatch',{batchId:'created-during-retry'},m.member).error.code,'BATCH_INVALIDATED');
 });
 }

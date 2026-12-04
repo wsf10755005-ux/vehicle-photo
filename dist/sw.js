@@ -1,7 +1,7 @@
 /* 僅快取這個靜態工具本身。Google 後端、存取金鑰、Word 與照片不進入快取。 */
-const CACHE_NAME = 'vehicle-photo-static-v3-20261203';
+const CACHE_NAME = 'vehicle-photo-static-v4-20261204';
 const BASE = new URL('./', self.location.href);
-const STATIC_FILES = ['./', './index.html', './styles.css?v=3', './ui.js?v=3', './main.js?v=3', './word-engine.js', './data.js', './demo.js', './config.js?v=3', './manifest.webmanifest', './icons.svg', './icon-180.png', './icon-192.png', './icon-512.png', './vendor/jszip.min.js', './vendor/docx-preview.min.js'];
+const STATIC_FILES = ['./', './index.html', './styles.css?v=4', './ui.js?v=4', './main.js?v=4', './word-engine.js?v=4', './data.js', './demo.js', './config.js?v=4', './manifest.webmanifest', './icons.svg', './icon-180.png', './icon-192.png', './icon-512.png', './vendor/jszip.min.js', './vendor/docx-preview.min.js'];
 const STATIC_URLS = new Set(STATIC_FILES.map(path => new URL(path, BASE).href));
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(STATIC_FILES.map(path => new Request(new URL(path, BASE).href, {cache:'reload'})))));
