@@ -90,6 +90,9 @@ function doPost(e) {
     try { req = JSON.parse(raw); } catch (ignored) { fail_('BAD_JSON', '無法解析 JSON。'); }
     require_(req && typeof req === 'object' && !Array.isArray(req), 'BAD_REQUEST', '請求格式錯誤。');
     requestId = text_(req.requestId, 'requestId', 100);
+    if (req.action === 'openRepairWebsite' && req.workspace === 'repair') {
+      return json_({ok:true, requestId:requestId, data:openRepairWebsite_()});
+    }
     var user = authenticate_(req.accessKey);
     require_(req.workspace === undefined || req.workspace === '' || req.workspace === 'proof' || req.workspace === 'repair', 'BAD_WORKSPACE', '工作區不正確。');
     VP_WORKSPACE = req.workspace === 'repair' ? 'REPAIR_' : '';
@@ -120,7 +123,8 @@ function doPost(e) {
       audit: function () { return audit_(p); },
       saveRepairCatalog: function () { return saveRepairCatalog_(p); },
       getRepairCatalog: function () { return getRepairCatalog_(p); },
-      ensureRepairItem: function () { return ensureRepairItem_(p); }
+      ensureRepairItem: function () { return ensureRepairItem_(p); },
+      configureRepairWebsite: function () { return configureRepairWebsite_(p, user); }
     };
     require_(Object.prototype.hasOwnProperty.call(actions, action), 'UNKNOWN_ACTION', '不支援此動作。');
     return json_({ ok: true, requestId: requestId, data: actions[action]() });
@@ -209,7 +213,7 @@ function listVehicles_() {
   return { vehicles: Object.keys(latest).sort().map(function (id) {
     var t = latest[id];
     var inspection = JSON.parse(t.inspectionJson);
-    return { carId: id, version: Number(t.version), templateVersion: Number(t.version), filename: t.filename, itemCount: inspection.items.length, updatedAt: t.createdAt };
+    return { carId: id, plate: inspection.metadata && inspection.metadata.plate || id, version: Number(t.version), templateVersion: Number(t.version), filename: t.filename, itemCount: inspection.items.length, updatedAt: t.createdAt };
   }) };
 }
 
@@ -683,6 +687,28 @@ function ensureRepairWorkspace_() {
   });
 }
 function requireRepair_() { require_(VP_WORKSPACE === 'REPAIR_', 'BAD_WORKSPACE', '此功能只供少甫維修工作區使用。'); }
+function configureRepairWebsite_(p, user) {
+  require_(user.role === 'admin', 'FORBIDDEN', '只有管理員可設定網站連線。');
+  return withLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    if (p.enabled === false) { props.deleteProperty('REPAIR_PUBLIC_WEBSITE'); return {enabled:false}; }
+    require_(p.enabled === true, 'BAD_INPUT', '請指定網站連線設定。');
+    var key = props.getProperty('REPAIR_PUBLIC_WEBSITE_KEY');
+    if (!key) { key = randomKey_(); props.setProperty('REPAIR_PUBLIC_WEBSITE_KEY', key); }
+    registerMember_(key, '七年定更網站使用者', 'member', 'repair');
+    props.setProperty('REPAIR_PUBLIC_WEBSITE', '1');
+    return {enabled:true, workspace:'repair'};
+  });
+}
+function openRepairWebsite_() {
+  var props = PropertiesService.getScriptProperties();
+  require_(props.getProperty('REPAIR_PUBLIC_WEBSITE') === '1', 'WEBSITE_NOT_READY', '網站正在更新，請稍後重新整理。');
+  var key = props.getProperty('REPAIR_PUBLIC_WEBSITE_KEY');
+  require_(key, 'WEBSITE_NOT_READY', '網站正在更新，請稍後重新整理。');
+  var member = authenticate_(key);
+  require_(member.role === 'member' && member.workspace === 'repair', 'WEBSITE_NOT_READY', '網站正在更新，請稍後重新整理。');
+  return {workspace:'repair', memberKey:key};
+}
 function sameRepairImport_(template, inspection) {
   if (!VP_WORKSPACE) return true;
   var previous = JSON.parse(template.inspectionJson);
