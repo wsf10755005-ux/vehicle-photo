@@ -203,8 +203,8 @@
     if (UI.setSharedFolder) UI.setSharedFolder('');
     UI.setConnection('connecting', '正在連線共用工作區…');
     const api = new D.CloudApi(String(settings.backendUrl || appConfig.backendUrl || '').trim(), settings.accessKey.trim());
-    let identity;
-    try { identity = await api.call('ping'); }
+    let identity, vehicles;
+    try { [identity, vehicles] = await Promise.all([api.call('ping'), api.call('listVehicles')]); }
     catch (error) { UI.setConnection('error'); throw error; }
     state.api = api; state.identity = identity; state.vehicle = null; state.template = null; state.photoCache.clear();
     if (UI.setSharedFolder) UI.setSharedFolder(identity.sharedFolderUrl || '');
@@ -215,7 +215,10 @@
     (settings.rememberKey ? localStorage : sessionStorage).setItem('vehicle-photo-key', settings.accessKey.trim());
     sessionStorage.removeItem('vehicle-photo-pending-entry');
     UI.setConnection('connected', '團隊共用 · ' + (identity.userName || identity.name || '已連線'));
-    UI.setReady(true); renderVehicle(); await refreshVehicles(); UI.closeSettings();
+    UI.setReady(true); renderVehicle();
+    state.vehicles = asArray(vehicles, 'vehicles');
+    UI.renderVehicles(state.vehicles.map(car => ({...car, id: carId(car), plate: carId(car), docName: car.filename || car.docName})));
+    UI.closeSettings();
     if (state.vehicles.length === 1) await loadVehicle(carId(state.vehicles[0]));
     UI.showMessage(state.vehicles.length ? '已連上共用資料。先選車號；項目和階段可以在加完照片後再選。' : '目前沒有車輛。請按「匯入 Word」加入已填好項目的文件。', 'success');
     setRole(identity.role || 'member');
@@ -355,13 +358,14 @@
     UI.setProgress(batch.count, batch.count); const key = await draftKey();
     clearQueue(); if (key) await drafts.delete(key);
     await reloadCurrent(); UI.showMessage('這批已完成，正在把照片填入文件預覽。', 'success');
-    await previewDocument();
+    await previewDocument(false);
   }
-  async function previewDocument() {
+  async function previewDocument(refresh = true) {
     if (!state.vehicle) throw new Error('請先選擇車號。');
     UI.setPreviewLoading(true);
     try {
-      await reloadCurrent(); const vehicle = state.vehicle;
+      if (refresh) await reloadCurrent();
+      const vehicle = state.vehicle;
       if (!state.template) {
         const template = await state.api.call('getTemplate', {carId: vehicle.carId, version: currentVersion()});
         state.template = D.fromBase64(template.base64 || template.docxBase64);
