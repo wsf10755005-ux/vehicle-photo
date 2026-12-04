@@ -4,6 +4,7 @@
  * Never put access keys, Word files, photos or database contents in a public repository.
  * API entry point is doPost ONLY. Owner setup/member functions are not HTTP actions.
  */
+var VP_WORKSPACE = '';
 var VP = Object.freeze({
   API_VERSION: 1,
   MAX_DOCX_BYTES: 10 * 1024 * 1024,
@@ -97,6 +98,7 @@ function doGet() {
 }
 
 function doPost(e) {
+  VP_WORKSPACE = '';
   var requestId = '';
   try {
     var raw = e && e.postData && e.postData.contents;
@@ -106,12 +108,15 @@ function doPost(e) {
     require_(req && typeof req === 'object' && !Array.isArray(req), 'BAD_REQUEST', '請求格式錯誤。');
     requestId = text_(req.requestId, 'requestId', 100);
     var user = authenticate_(req.accessKey);
+    require_(req.workspace === undefined || req.workspace === '' || req.workspace === 'proof' || req.workspace === 'repair', 'BAD_WORKSPACE', '工作區不正確。');
+    VP_WORKSPACE = req.workspace === 'repair' ? 'REPAIR_' : '';
+    if (VP_WORKSPACE) ensureRepairWorkspace_();
     var action = text_(req.action, 'action', 40);
     var p = req.payload || {};
     require_(typeof p === 'object' && !Array.isArray(p), 'BAD_INPUT', 'payload 格式錯誤。');
     var actions = {
-      ping: function () { return { userName: user.userName, role: user.role, mode: 'shared', apiVersion: VP.API_VERSION,
-        sharedFolderUrl: PropertiesService.getScriptProperties().getProperty('COLLABORATION_FOLDER_URL') || '',
+      ping: function () { return { userName: user.userName, role: user.role, mode: 'shared', apiVersion: VP.API_VERSION, workspace: VP_WORKSPACE ? 'repair' : 'proof', repairVersion: 1,
+        sharedFolderUrl: VP_WORKSPACE ? '' : PropertiesService.getScriptProperties().getProperty('COLLABORATION_FOLDER_URL') || '',
         limits: { photoBytes: VP.MAX_PHOTO_BYTES, docxBytes: VP.MAX_DOCX_BYTES, batchCount: VP.MAX_BATCH } }; },
       provisionMember: function () { return provisionMember_(p, user); },
       shareCollaborationFolder: function () { return shareCollaborationFolder_(p, user); },
@@ -127,7 +132,10 @@ function doPost(e) {
       commitBatch: function () { return commitBatch_(p, user); },
       listPhotos: function () { return listPhotos_(p); },
       getPhoto: function () { return getPhoto_(p); },
-      audit: function () { return audit_(p); }
+      audit: function () { return audit_(p); },
+      saveRepairCatalog: function () { return saveRepairCatalog_(p); },
+      getRepairCatalog: function () { return getRepairCatalog_(p); },
+      ensureRepairItem: function () { return ensureRepairItem_(p); }
     };
     require_(Object.prototype.hasOwnProperty.call(actions, action), 'UNKNOWN_ACTION', '不支援此動作。');
     return json_({ ok: true, requestId: requestId, data: actions[action]() });
@@ -149,6 +157,10 @@ function importTemplate_(p, user) {
     'INVALID_DOCX', '請選擇有效的 .docx Word 檔案。');
   var hash = sha256_(bytes);
   var inspection = normalizeInspection_(p.inspection);
+  if (VP_WORKSPACE) {
+    require_(inspection.repairCatalogHash && inspection.metadata && inspection.metadata.plate && inspection.metadata.chassis && inspection.metadata.equipment, 'BAD_INSPECTION', '請完整填寫車籍並匯入訂購單。');
+    getRepairCatalog_({hash:inspection.repairCatalogHash});
+  }
   require_(carId_(inspection.carId) === derivedCarId, 'CAR_ID_MISMATCH', 'Word 項目車號必須與檔名一致。');
   inspection.carId = derivedCarId;
   var inspectionJson = JSON.stringify(inspection);
@@ -156,7 +168,7 @@ function importTemplate_(p, user) {
   var inspected = withLock_(function () {
     var db = database_();
     var state = vehicleState_(derivedCarId);
-    var existing = !state.deleted && rows_(db, 'Templates').find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && templateVisible_(r, state); });
+    var existing = !state.deleted && rows_(db, 'Templates').find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && sameRepairImport_(r, inspection) && templateVisible_(r, state); });
     return { existing: existing, lifecycle: vehicleLifecycle_(state) };
   });
   if (inspected.existing) return importResult_(derivedCarId, inspected.existing.version, true);
@@ -170,7 +182,7 @@ function importTemplate_(p, user) {
       require_(vehicleLifecycle_(vehicleState) === inspected.lifecycle, 'VEHICLE_CHANGED', '此車資料已刪除或復原，請重新整理後再匯入 Word。');
       finalizeVehicleRecords_(vehicleState);
       var templates = rows_(db, 'Templates');
-      var duplicate = !vehicleState.deleted && templates.find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && templateVisible_(r, vehicleState); });
+      var duplicate = !vehicleState.deleted && templates.find(function (r) { return r.carId === derivedCarId && r.sha256 === hash && sameRepairImport_(r, inspection) && templateVisible_(r, vehicleState); });
       if (duplicate) return importResult_(derivedCarId, duplicate.version, true);
       var era = vehicleState.deleted ? Utilities.getUuid() : vehicleState.era || 'legacy';
       var version = templates.filter(function (r) { return r.carId === derivedCarId; })
@@ -449,8 +461,8 @@ function requireLatest_(db, carId, version) {
 
 // The trash index changes visibility only. Original Drive files stay private and
 // remain available for an explicit restore; no shared-folder files are moved.
-function vehicleStateKey_(carId) { return 'CAR_STATE_' + sha256_(carId); }
-function trashRecordKey_(trashId) { return 'CAR_TRASH_' + sha256_(trashId); }
+function vehicleStateKey_(carId) { return VP_WORKSPACE + 'CAR_STATE_' + sha256_(carId); }
+function trashRecordKey_(trashId) { return VP_WORKSPACE + 'CAR_TRASH_' + sha256_(trashId); }
 function storedJson_(raw) {
   if (!raw) return null;
   try { var value = JSON.parse(raw); require_(value && typeof value === 'object' && !Array.isArray(value), 'DB_STATE', '回收桶資料格式異常，請管理員檢查。'); return value; }
@@ -532,7 +544,7 @@ function listDeletedVehicles_() {
   return withLock_(function () {
     database_();
     var properties = PropertiesService.getScriptProperties().getProperties();
-    var records = Object.keys(properties).filter(function (key) { return /^CAR_TRASH_[a-f0-9]{64}$/.test(key); })
+    var records = Object.keys(properties).filter(function (key) { return new RegExp('^' + VP_WORKSPACE + 'CAR_TRASH_[a-f0-9]{64}$').test(key); })
       .map(function (key) { return storedJson_(properties[key]); }).filter(function (record) {
         var state = vehicleState_(record.carId, properties);
         if (!state.deleted && state.lastRestoreId === record.trashId) return false;
@@ -683,8 +695,98 @@ function shareCollaborationFolder_(p, user) {
 
 function randomKey_() { return Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''); }
 
+// 少甫工作區使用獨立私人資料夾、試算表與回收桶；沿用團隊登入。
+function ensureRepairWorkspace_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('REPAIR_READY') === '1') return;
+  withLock_(function () {
+    var folderId = props.getProperty('REPAIR_ROOT_FOLDER_ID');
+    var folder = folderId ? DriveApp.getFolderById(folderId) : DriveApp.createFolder('少甫維修照片_私人資料');
+    if (!folderId) props.setProperty('REPAIR_ROOT_FOLDER_ID', folder.getId());
+    assertPrivate_(folder);
+    var dbId = props.getProperty('REPAIR_DB_SHEET_ID');
+    var db = dbId ? SpreadsheetApp.openById(dbId) : SpreadsheetApp.create('少甫維修照片_資料庫');
+    if (!dbId) props.setProperty('REPAIR_DB_SHEET_ID', db.getId());
+    DriveApp.getFileById(db.getId()).moveTo(folder);
+    assertPrivate_(DriveApp.getFileById(db.getId()));
+    ensureTables_(db);
+    props.setProperty('REPAIR_READY', '1');
+  });
+}
+function requireRepair_() { require_(VP_WORKSPACE === 'REPAIR_', 'BAD_WORKSPACE', '此功能只供少甫維修工作區使用。'); }
+function sameRepairImport_(template, inspection) {
+  if (!VP_WORKSPACE) return true;
+  var previous = JSON.parse(template.inspectionJson);
+  return previous.repairCatalogHash === inspection.repairCatalogHash && JSON.stringify(previous.metadata) === JSON.stringify(inspection.metadata);
+}
+function saveRepairCatalog_(p) {
+  requireRepair_();
+  require_(Array.isArray(p.records) && p.records.length > 0 && p.records.length <= 459, 'BAD_CATALOG', '請提供1至459筆訂購單項次。');
+  var seen = {};
+  var records = p.records.map(function (r) {
+    var id = integer_(r.id, '項次', 1, 459);
+    require_(!seen[id], 'BAD_CATALOG', '訂購單項次重複。'); seen[id] = true;
+    var quantity = r.quantity === '' || r.quantity === null ? '' : String(r.quantity);
+    require_(quantity === '' || /^\d+(?:\.\d+)?$/.test(quantity), 'BAD_CATALOG', '數量必須是非負數字或空白。');
+    return {id:id, name:String(r.name || '').slice(0,2000), detail:String(r.detail || '').slice(0,4000), quantity:quantity,
+      unit:String(r.unit || '').slice(0,30), contract:String(r.contract || '').slice(0,1000), category:r.category === '零件' ? '零件' : '工時'};
+  }).sort(function (a,b) { return a.id-b.id; });
+  var json = JSON.stringify(records), hash = sha256_(json);
+  require_(json.length < 1500000, 'BAD_CATALOG', '訂購單資料太大。');
+  return withLock_(function () {
+    var props = PropertiesService.getScriptProperties(), key = 'REPAIR_CATALOG_' + hash;
+    if (!props.getProperty(key)) {
+      storagePreflight_(json.length * 3, 0);
+      var file = privateFolder_().createFile(Utilities.newBlob(json, 'application/json', '訂購單_' + hash.slice(0,12) + '.json'));
+      props.setProperty(key, file.getId());
+    }
+    if (p.makeLatest !== false) props.setProperty('REPAIR_LATEST_CATALOG', hash);
+    return {hash:hash, count:records.length};
+  });
+}
+function getRepairCatalog_(p) {
+  requireRepair_();
+  var props = PropertiesService.getScriptProperties(), hash = p.hash || props.getProperty('REPAIR_LATEST_CATALOG');
+  if (!hash) return {hash:'', records:[]};
+  require_(/^[a-f0-9]{64}$/.test(hash), 'BAD_CATALOG', '訂購單版本不正確。');
+  var fileId = props.getProperty('REPAIR_CATALOG_' + hash);
+  require_(fileId, 'CATALOG_NOT_FOUND', '找不到此車使用的訂購單版本。');
+  var file = DriveApp.getFileById(fileId); assertPrivate_(file);
+  var json = file.getBlob().getDataAsString('UTF-8');
+  require_(sha256_(json) === hash, 'FILE_INTEGRITY', '訂購單資料已變更，請重新匯入。');
+  return {hash:hash, records:JSON.parse(json)};
+}
+function ensureRepairItem_(p) {
+  requireRepair_();
+  var members = p.members || [], name = String(p.name || '').trim();
+  require_(Array.isArray(members) && members.length <= 18 && name.length <= 100, 'BAD_ITEM', '維修項目格式錯誤。');
+  require_(name || members.length, 'BAD_ITEM', '請選擇項次或填入名稱。');
+  require_(!name || !members.length, 'BAD_ITEM', '名稱項目與數字項次請分開。');
+  members = members.map(function (ids) {
+    require_(Array.isArray(ids) && ids.length > 0 && ids.length <= 18, 'BAD_ITEM', '項次組格式錯誤。');
+    return Array.from(new Set(ids.map(function (id) { return integer_(id, '項次', 1, 459); }))).sort(function(a,b){return a-b;});
+  }).sort(function(a,b){return a.join(',').localeCompare(b.join(','));});
+  var descriptor = {members:members, name:name}, itemId = 'r-' + sha256_(JSON.stringify(descriptor));
+  return withLock_(function () {
+    var db = database_(), carId = carId_(p.carId), version = integer_(p.version,'version',1,1000000);
+    requireLatest_(db, carId, version);
+    var t = template_(db, carId, version);
+    require_(p.editGeneration === undefined || String(p.editGeneration) === String(Number(vehicleState_(t.carId).lastDeletedAt)||''), 'VERSION_CONFLICT', '車輛已變更，請重新選擇。');
+    var inspection = JSON.parse(t.inspectionJson);
+    require_(inspection.repairCatalogHash, 'BAD_ITEM', '此文件不是少甫維修範本。');
+    var existing = inspection.items.find(function(i){return i.id === itemId;});
+    if (existing) return existing;
+    var item = {id:itemId, title:name || members.map(function(ids){return ids.join('＋');}).join('、'), members:members, name:name};
+    inspection.items = inspection.items.filter(function(i){return i.id !== 'repair-empty';});
+    inspection.items.push(item);
+    require_(inspection.items.length <= VP.MAX_ITEMS && JSON.stringify(inspection).length <= VP.MAX_JSON_CELL, 'TOO_MANY_ITEMS', '此車項目太多，請拆分文件。');
+    t.inspectionJson = JSON.stringify(inspection); save_(db,'Templates',t);
+    return item;
+  });
+}
+
 function database_() {
-  var id = PropertiesService.getScriptProperties().getProperty('DB_SHEET_ID');
+  var id = PropertiesService.getScriptProperties().getProperty(VP_WORKSPACE + 'DB_SHEET_ID');
   require_(id, 'NOT_CONFIGURED', '管理員尚未設定資料庫。');
   assertPrivate_(DriveApp.getFileById(id));
   var db = SpreadsheetApp.openById(id);
@@ -693,7 +795,7 @@ function database_() {
 }
 
 function privateFolder_() {
-  var id = PropertiesService.getScriptProperties().getProperty('ROOT_FOLDER_ID');
+  var id = PropertiesService.getScriptProperties().getProperty(VP_WORKSPACE + 'ROOT_FOLDER_ID');
   require_(id, 'NOT_CONFIGURED', '管理員尚未設定私人資料夾。');
   var folder = DriveApp.getFolderById(id);
   assertPrivate_(folder);

@@ -31,7 +31,7 @@ function mock() {
       getFolders() { return { hasNext: () => [...files.values()].some(child => child.parent === this.id && child.folder && !child.trashed) }; },
       moveTo(parent) { this.parent = parent.getId(); return this; }, setTrashed(value) { this.trashed = value; return this; },
       isTrashed() { return this.trashed; },
-      getBlob() { assert.equal(this.trashed, false); return { getBytes: () => [...this.bytes] }; },
+      getBlob() { assert.equal(this.trashed, false); return { getBytes: () => [...this.bytes], getDataAsString: () => Buffer.from(this.bytes).toString('utf8') }; },
       createFile(blob) {
         const created = makeFile(blob.name, blob.bytes); created.parent = fileId;
         if (onCreate) { const hook = onCreate; onCreate = null; hook(created); }
@@ -99,7 +99,7 @@ function mock() {
       DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
       computeDigest: (_, value) => [...crypto.createHash('sha256').update(typeof value === 'string' ? value : Buffer.from(value)).digest()].map(byte => byte > 127 ? byte - 256 : byte),
       base64Decode: value => [...Buffer.from(value, 'base64')], base64Encode: bytes => Buffer.from(bytes).toString('base64'),
-      newBlob: (bytes, mime, name) => ({ bytes: [...bytes], mime, name })
+      newBlob: (bytes, mime, name) => ({ bytes: [...(typeof bytes === 'string' ? Buffer.from(bytes,'utf8') : bytes)], mime, name })
     },
     ContentService: { MimeType: { JSON: 'application/json' }, createTextOutput: text => ({ text, setMimeType() { return this; } }) }
   });
@@ -109,7 +109,7 @@ function mock() {
   context.setupWorkspace();
   context.registerMember_(admin, '=Admin', 'admin');
   context.registerMember_(member, '阿明', 'member');
-  const api = (action, payload = {}, key = admin) => JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ action, payload, requestId: 'test-request', accessKey: key }) } }).text);
+  const api = (action, payload = {}, key = admin, workspace = '') => JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ action, payload, workspace, requestId: 'test-request', accessKey: key }) } }).text);
   const okay = (action, payload, key) => { const r = api(action, payload, key); assert.equal(r.ok, true, JSON.stringify(r)); return r.data; };
   const inspect = carId => ({ carId, items: [{ id: 't0-r4', title: '=維修項目', tableIndex: 0, rowIndex: 4, stageCells: { 前: 1, 中: 2, 後: 3 } }], headSlots: [], metadata: { blankItemRows: [] }, warnings: [] });
   const template = (suffix = 0, carId = '12345') => ({ carId, filename: `${carId}_維修.docx`, docxBase64: Buffer.from([80, 75, 3, 4, suffix]).toString('base64'), inspection: inspect(carId) });

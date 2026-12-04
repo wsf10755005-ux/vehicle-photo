@@ -117,11 +117,11 @@
     }
   }
   class CloudApi {
-    constructor(url, key) {
+    constructor(url, key, workspace = '') {
       const parsed = new URL(url);
       if (parsed.origin !== 'https://script.google.com' || !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(parsed.pathname) || parsed.search || parsed.hash) throw new Error('請填入 Google Apps Script 部署後的 /exec 網址。');
       if (!key || key.length < 20) throw new Error('請貼上管理員提供的完整團隊通行碼，不是 Google 密碼。');
-      this.url = parsed.href; this.key = key; this.demo = false;
+      this.url = parsed.href; this.key = key; this.demo = false; this.workspace = workspace;
     }
     async call(action, payload = {}) {
       const requestId = id();
@@ -129,7 +129,7 @@
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 90000);
         try {
-          const response = await fetch(this.url, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action, accessKey: this.key, requestId, payload}), credentials: 'omit', redirect: 'follow', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal});
+          const response = await fetch(this.url, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action, accessKey: this.key, requestId, workspace: this.workspace, payload}), credentials: 'omit', redirect: 'follow', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal});
           if (!response.ok) throw new Error('Google 服務暫時無法回應（' + response.status + '）。');
           const text = await response.text();
           let body;
