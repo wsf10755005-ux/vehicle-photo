@@ -1,9 +1,3 @@
-/**
- * Vehicle repair photos API. Google Apps Script V8; no paid APIs / external fetch.
- * Review locally, then the OWNER may run setupWorkspace() in the Apps Script editor.
- * Never put access keys, Word files, photos or database contents in a public repository.
- * API entry point is doPost ONLY. Owner setup/member functions are not HTTP actions.
- */
 var VP_WORKSPACE = '';
 var VP = Object.freeze({
   API_VERSION: 1,
@@ -24,10 +18,6 @@ var VP = Object.freeze({
   }
 });
 
-/** Owner-only, manual editor Run: creates at most one folder and one spreadsheet.
- * Existing ROOT_FOLDER_ID / DB_SHEET_ID are reused, never silently replaced.
- * The account may be asked to grant Drive + Sheets OAuth permissions.
- */
 function setupWorkspace() {
   return withLock_(function () {
     var props = PropertiesService.getScriptProperties();
@@ -58,12 +48,6 @@ function setupWorkspace() {
   });
 }
 
-/** Owner-only, manual editor Run. First set NEW_MEMBER_NAME in Script Properties.
- * Two independent UUIDs give a long random token; the server persists SHA-256 only.
- * The key is intentionally shown ONCE in this execution's log; copy it privately.
- * A password manager / Web Crypto-generated 32+ byte key may also be registered
- * through registerMember_ from a private owner script, never through the public API.
- */
 function createMemberKey(name, role) {
   var props = PropertiesService.getScriptProperties();
   name = text_(name || props.getProperty('NEW_MEMBER_NAME'), 'NEW_MEMBER_NAME', 80);
@@ -75,7 +59,6 @@ function createMemberKey(name, role) {
   return result;
 }
 
-/** Owner-only. Put the selected member HASH (not key) in REVOKE_MEMBER_HASH. */
 function revokeMemberKey() {
   var props = PropertiesService.getScriptProperties();
   var hash = String(props.getProperty('REVOKE_MEMBER_HASH') || '').toLowerCase();
@@ -143,7 +126,7 @@ function doPost(e) {
     return json_({ ok: true, requestId: requestId, data: actions[action]() });
   } catch (err) {
     var code = err && err.apiCode || 'SERVICE_ERROR';
-    // No request body, key, file content, Google exception or stack in API/log output.
+
     console.error(JSON.stringify({ requestId: requestId, code: code }));
     return json_({ ok: false, requestId: requestId, error: { code: code, message: err && err.apiCode ? err.message : 'Google 服務暫時無法完成。請稍後用相同批次與照片 ID 重試，並請管理員檢查配額。' } });
   }
@@ -196,8 +179,7 @@ function importTemplate_(p, user) {
       appendMany_(db, 'Items', inspection.items.map(function (item, index) {
         return { carId: derivedCarId, version: version, itemId: item.id, position: index, itemJson: JSON.stringify(item) };
       }));
-      // The READY marker is written only after every item row exists. Readers use it
-      // as the source of truth even if the redundant Cars index write later fails.
+
       template.state = era === 'legacy' ? 'READY' : 'READY:' + era;
       save_(db, 'Templates', template);
       var car = rows_(db, 'Cars').find(function (r) { return r.carId === derivedCarId; });
@@ -207,8 +189,7 @@ function importTemplate_(p, user) {
       return importResult_(derivedCarId, version, false);
     });
   } finally {
-    // Only remove THIS execution's file after proving no metadata references it.
-    // If the metadata read itself fails, preserve it for owner recovery.
+
     trashIfUnreferenced_(ownFileId);
   }
 }
@@ -324,8 +305,7 @@ function uploadPhoto_(p, user) {
     return { row: row };
   });
   if (reserved.existing) return { photo: photoMetadata_(reserved.existing), alreadyExists: true };
-  // Slow Drive writes happen WITHOUT a metadata lock. A short reservation lease
-  // plus unique upload token prevents concurrent retries from linking two files.
+
   var ownFileId = '';
   try {
     ownFileId = privateFolder_().createFile(Utilities.newBlob(bytes, mime, filename)).getId();
@@ -342,15 +322,14 @@ function uploadPhoto_(p, user) {
       return { photo: photoMetadata_(row), alreadyExists: false };
     });
   } catch (err) {
-    // Permit immediate retry after a known failure, without replacing another
-    // execution's reservation or a READY row whose save had already succeeded.
+
     try {
       withLock_(function () {
         var db = database_();
         var row = rows_(db, 'Photos').find(function (r) { return r.photoId === photoId; });
         if (row && row.uploadToken === token && row.state === 'UPLOADING') { row.leaseUntil = 0; save_(db, 'Photos', row); }
       });
-    } catch (ignored) { /* Owner can inspect expired reservations. */ }
+    } catch (ignored) {   }
     throw err;
   } finally {
     if (ownFileId) trashIfUnreferenced_(ownFileId);
@@ -366,8 +345,7 @@ function commitBatch_(p, user) {
     var photos = rows_(db, 'Photos').filter(function (r) { return r.batchId === batch.batchId; });
     require_(photos.length === Number(batch.expectedCount) && photos.every(function (r) { return r.state === 'READY' && r.fileId && r.sha256 && Number(r.bytes) > 0; }),
       'BATCH_INCOMPLETE', '照片尚未全部上傳完成，請保留目前批次並重試。');
-    // Only the short metadata transaction holds this lock. Each READY row was
-    // linked after its Drive write completed and the upload token was verified.
+
     batch.state = 'COMMITTED';
     batch.committedAt = now_();
     save_(db, 'Batches', batch);
@@ -461,8 +439,6 @@ function requireLatest_(db, carId, version) {
   require_(Number(latest.version) === Number(version), 'VERSION_CONFLICT', '已有新版 Word。請重新整理後，確認正確項目再上傳。');
 }
 
-// The trash index changes visibility only. Original Drive files stay private and
-// remain available for an explicit restore; no shared-folder files are moved.
 function vehicleStateKey_(carId) { return VP_WORKSPACE + 'CAR_STATE_' + sha256_(carId); }
 function trashRecordKey_(trashId) { return VP_WORKSPACE + 'CAR_TRASH_' + sha256_(trashId); }
 function storedJson_(raw) {
@@ -534,8 +510,7 @@ function deleteVehicle_(p, user) {
         deletedAt: new Date(deletedAtMs).toISOString(), deletedAtMs: deletedAtMs, deletedBy: user.userName,
         previousLifecycle: vehicleLifecycle_(state), status: 'PREPARED' };
     }
-    // A prior PREPARED write may have succeeded while its visibility update
-    // failed. Include batches created before THIS successful deletion attempt.
+
     record.deletedAtMs = deletedAtMs; record.deletedAt = new Date(deletedAtMs).toISOString(); saveTrashRecord_(record);
     saveVehicleState_(carId, { deleted: true, era: record.era, activeVersion: version, lastDeletedAt: record.deletedAtMs, trashId: operationId });
     record.status = 'DELETED'; saveTrashRecord_(record);
@@ -636,10 +611,6 @@ function registerMember_(key, name, role, workspace) {
   return hash;
 }
 
-/** Authenticated admin API: register a client-generated invitation token.
- * Persist only its SHA-256 hash, never return or log the original token.
- * A script lock makes retries/concurrent invitations check-and-create atomically.
- */
 function provisionMember_(p, user) {
   require_(user.role === 'admin', 'FORBIDDEN', '只有管理員可以建立成員連結。');
   var name = text_(p.name, 'name', 80);
@@ -662,11 +633,6 @@ function provisionMember_(p, user) {
   });
 }
 
-/** Admin-only setup for the separate, explicitly selected Word collaboration folder.
- * Never share the private application folder or spreadsheet. The first setup may
- * publish only an EMPTY folder named exactly 車輛部. A completed setup is read-only
- * on retries: it must not silently re-open a folder whose owner changed sharing.
- */
 function shareCollaborationFolder_(p, user) {
   require_(user.role === 'admin', 'FORBIDDEN', '只有管理員可以設定共用資料夾。');
   var folderId = id_(p.folderId, 'folderId');
@@ -682,8 +648,7 @@ function shareCollaborationFolder_(p, user) {
     require_(!folder.isTrashed() && folder.getName() === '車輛部', 'INVALID_COLLABORATION_FOLDER', '請選擇未刪除且名稱恰為「車輛部」的專用資料夾。');
     if (!registeredId && !attemptedId) {
       require_(!folder.getFiles().hasNext() && !folder.getFolders().hasNext(), 'FOLDER_NOT_EMPTY', '首次設定只能使用沒有檔案或子資料夾的空白「車輛部」資料夾。');
-      // Persist BEFORE the permission side effect. If later property writes fail,
-      // a retry must not re-open access that the owner may have since restricted.
+
       props.setProperty('COLLABORATION_FOLDER_ATTEMPT_ID', folderId);
       folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.EDIT);
     }
@@ -700,7 +665,6 @@ function shareCollaborationFolder_(p, user) {
 
 function randomKey_() { return Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''); }
 
-// 少甫工作區使用獨立私人資料夾、試算表與回收桶；沿用團隊登入。
 function ensureRepairWorkspace_() {
   var props = PropertiesService.getScriptProperties();
   if (props.getProperty('REPAIR_READY') === '1') return;
@@ -857,7 +821,7 @@ function save_(db, name, record) {
 function rowValues_(name, record) {
   return VP.TABLES[name].map(function (key) {
     var value = record[key] === undefined || record[key] === null ? '' : record[key];
-    // Prevent a filename/user/description beginning '=' becoming a Sheets formula.
+
     return typeof value === 'string' && /^[=+@-]/.test(value) ? "'" + value : value;
   });
 }
@@ -865,8 +829,7 @@ function rowValues_(name, record) {
 function storagePreflight_(bytes, reservedBytes) {
   var limit = Number(DriveApp.getStorageLimit());
   var used = Number(DriveApp.getStorageUsed());
-  // A negative/zero limit can represent unavailable/unlimited information; do not
-  // invent free capacity or silently skip checks for this consumer-account setup.
+
   require_(limit > 0 && used >= 0, 'STORAGE_UNKNOWN', '無法確認 Google Drive 可用空間，請管理員檢查。');
   require_(used + bytes + reservedBytes + 1024 * 1024 <= limit, 'STORAGE_FULL', 'Google 帳戶空間不足，請管理員清理空間後再試。');
 }
@@ -888,8 +851,7 @@ function withLock_(callback) {
 }
 
 function decode_(value, maxBytes) {
-  // Avoid nested/repeated capture groups: V8 can exhaust its regexp stack on
-  // a valid multi-megabyte Base64 string even when its byte size is allowed.
+
   require_(typeof value === 'string' && value.length > 0 && value.length % 4 === 0 && value.length <= Math.ceil(maxBytes / 3) * 4 && !/[^A-Za-z0-9+/=]/.test(value),
     'FILE_TOO_LARGE', '檔案過大或 Base64 格式錯誤。');
   var firstPadding = value.indexOf('=');
